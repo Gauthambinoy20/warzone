@@ -13,6 +13,18 @@ import {
   isNight,
   getDarkness,
   pnoise,
+  DIFFICULTIES,
+  difficultyMult,
+  MODES,
+  DEFAULT_LOADOUT,
+  isValidLoadout,
+  normalizeLoadout,
+  cashFromScore,
+  SETTINGS_BOUNDS,
+  QUALITY_LEVELS,
+  clampSettings,
+  serializeSettings,
+  deserializeSettings,
 } from "../src/game-logic.js";
 
 describe("WEAPONS table", () => {
@@ -265,6 +277,144 @@ describe("day/night helpers", () => {
       expect(d).toBeGreaterThanOrEqual(0);
       expect(d).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+describe("difficulty", () => {
+  it("exposes exactly the three presets in order with the documented mults", () => {
+    expect(DIFFICULTIES.map((d) => d.id)).toEqual(["rookie", "vice", "insane"]);
+    expect(DIFFICULTIES.map((d) => d.mult)).toEqual([0.8, 1.0, 1.3]);
+  });
+
+  it("difficultyMult resolves a known id to its scalar", () => {
+    expect(difficultyMult("rookie")).toBe(0.8);
+    expect(difficultyMult("vice")).toBe(1.0);
+    expect(difficultyMult("insane")).toBe(1.3);
+  });
+
+  it("difficultyMult falls back to 1.0 for unknown or missing ids", () => {
+    expect(difficultyMult("nope")).toBe(1.0);
+    expect(difficultyMult(undefined)).toBe(1.0);
+    expect(difficultyMult(null)).toBe(1.0);
+  });
+
+  it("every preset has a name and tag", () => {
+    for (const d of DIFFICULTIES) {
+      expect(typeof d.name).toBe("string");
+      expect(d.name.length).toBeGreaterThan(0);
+      expect(typeof d.tag).toBe("string");
+      expect(d.tag.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("modes", () => {
+  it("has survival, endless and a not-yet-playable objectives mode", () => {
+    const byId = Object.fromEntries(MODES.map((m) => [m.id, m]));
+    expect(byId.survival.playable).toBe(true);
+    expect(byId.endless.playable).toBe(true);
+    expect(byId.objectives.playable).toBe(false);
+  });
+
+  it("every mode has a name and tag", () => {
+    for (const m of MODES) {
+      expect(m.name.length).toBeGreaterThan(0);
+      expect(m.tag.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("loadout", () => {
+  it("the default is two distinct valid indices", () => {
+    expect(DEFAULT_LOADOUT).toEqual([0, 3]);
+    expect(isValidLoadout(DEFAULT_LOADOUT)).toBe(true);
+  });
+
+  it("accepts any pair of distinct in-range integer indices", () => {
+    expect(isValidLoadout([0, 1])).toBe(true);
+    expect(isValidLoadout([6, 2])).toBe(true);
+    expect(isValidLoadout([WEAPONS.length - 1, 0])).toBe(true);
+  });
+
+  it("rejects duplicates, wrong length, out-of-range and non-integers", () => {
+    expect(isValidLoadout([2, 2])).toBe(false);
+    expect(isValidLoadout([0])).toBe(false);
+    expect(isValidLoadout([0, 1, 2])).toBe(false);
+    expect(isValidLoadout([0, WEAPONS.length])).toBe(false);
+    expect(isValidLoadout([-1, 2])).toBe(false);
+    expect(isValidLoadout([0, 2.5])).toBe(false);
+    expect(isValidLoadout("0,1")).toBe(false);
+    expect(isValidLoadout(null)).toBe(false);
+  });
+
+  it("normalizeLoadout passes valid pairs through as a fresh array", () => {
+    const src = [1, 4];
+    const out = normalizeLoadout(src);
+    expect(out).toEqual([1, 4]);
+    expect(out).not.toBe(src);
+  });
+
+  it("normalizeLoadout repairs anything invalid to the default", () => {
+    expect(normalizeLoadout([2, 2])).toEqual(DEFAULT_LOADOUT);
+    expect(normalizeLoadout(undefined)).toEqual(DEFAULT_LOADOUT);
+    expect(normalizeLoadout([99, -1])).toEqual(DEFAULT_LOADOUT);
+  });
+});
+
+describe("cashFromScore", () => {
+  it("banks 1 cash per 10 score, floored", () => {
+    expect(cashFromScore(0)).toBe(0);
+    expect(cashFromScore(9)).toBe(0);
+    expect(cashFromScore(10)).toBe(1);
+    expect(cashFromScore(1999)).toBe(199);
+    expect(cashFromScore(12340)).toBe(1234);
+  });
+
+  it("never returns a negative or non-finite amount", () => {
+    expect(cashFromScore(-50)).toBe(0);
+    expect(cashFromScore(NaN)).toBe(0);
+    expect(cashFromScore(Infinity)).toBe(0);
+    expect(cashFromScore("100")).toBe(0);
+  });
+});
+
+describe("settings clamp and persistence", () => {
+  it("keeps in-range values untouched", () => {
+    const out = clampSettings({
+      sensitivity: 0.003,
+      volume: 0.4,
+      quality: "medium",
+    });
+    expect(out).toEqual({ sensitivity: 0.003, volume: 0.4, quality: "medium" });
+  });
+
+  it("clamps sensitivity and volume to their bounds", () => {
+    const hi = clampSettings({ sensitivity: 99, volume: 99, quality: "high" });
+    expect(hi.sensitivity).toBe(SETTINGS_BOUNDS.sensitivity.max);
+    expect(hi.volume).toBe(SETTINGS_BOUNDS.volume.max);
+    const lo = clampSettings({ sensitivity: -1, volume: -1, quality: "high" });
+    expect(lo.sensitivity).toBe(SETTINGS_BOUNDS.sensitivity.min);
+    expect(lo.volume).toBe(SETTINGS_BOUNDS.volume.min);
+  });
+
+  it("falls back to safe defaults for garbage input", () => {
+    const out = clampSettings(null);
+    expect(out.sensitivity).toBe(0.002);
+    expect(out.volume).toBe(0.5);
+    expect(out.quality).toBe("high");
+    expect(clampSettings({ quality: "ultra" }).quality).toBe("high");
+    expect(QUALITY_LEVELS).toContain(out.quality);
+  });
+
+  it("serialize then deserialize round-trips a clean object", () => {
+    const src = { sensitivity: 0.0025, volume: 0.7, quality: "low" };
+    const round = deserializeSettings(serializeSettings(src));
+    expect(round).toEqual(src);
+  });
+
+  it("deserialize tolerates malformed JSON", () => {
+    const out = deserializeSettings("{not json");
+    expect(out).toEqual(clampSettings(null));
   });
 });
 

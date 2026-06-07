@@ -281,6 +281,128 @@ export const POWERUP_COSTS = {
   shield: 1500,
 };
 
+/* ======= DIFFICULTY ======= */
+// The three difficulty presets shown on the mode-select screen. Each maps to a
+// single multiplier the wave code folds into enemy speed and hp so the choice
+// has a visible, predictable effect without touching the combat tuning.
+export const DIFFICULTIES = [
+  { id: "rookie", name: "ROOKIE", mult: 0.8, tag: "Take it easy." },
+  { id: "vice", name: "VICE", mult: 1.0, tag: "The intended fight." },
+  { id: "insane", name: "INSANE", mult: 1.3, tag: "They hit back harder." },
+];
+
+// Resolve a difficulty id to its scalar. Unknown ids fall back to the 1.0
+// baseline so a stale/missing save can never break a run.
+export function difficultyMult(id) {
+  const d = DIFFICULTIES.find((x) => x.id === id);
+  return d ? d.mult : 1.0;
+}
+
+/* ======= GAME MODES ======= */
+// Selectable run modes. `playable` gates the disabled "coming soon" card so the
+// UI can show the full roadmap honestly without letting you start it.
+export const MODES = [
+  {
+    id: "survival",
+    name: "SURVIVAL",
+    tag: "Hold the line, wave after wave.",
+    playable: true,
+  },
+  {
+    id: "endless",
+    name: "ENDLESS",
+    tag: "No finish line. How deep can you go?",
+    playable: true,
+  },
+  {
+    id: "objectives",
+    name: "OBJECTIVES",
+    tag: "Defend, extract, escort. Coming soon.",
+    playable: false,
+  },
+];
+
+/* ======= LOADOUT ======= */
+// A loadout is two distinct, in-range weapon indices: [primary, secondary].
+// The default keeps the original Assault Rifle start (0) plus the SMG (3) so
+// pre-loadout behaviour is preserved if a player skips the garage.
+export const DEFAULT_LOADOUT = [0, 3];
+
+// True only for a pair of distinct integer indices that both point at a real
+// weapon. main.js refuses to start a run on anything else.
+export function isValidLoadout(loadout) {
+  if (!Array.isArray(loadout) || loadout.length !== 2) return false;
+  const [a, b] = loadout;
+  if (!Number.isInteger(a) || !Number.isInteger(b)) return false;
+  if (a === b) return false;
+  if (a < 0 || a >= WEAPONS.length) return false;
+  if (b < 0 || b >= WEAPONS.length) return false;
+  return true;
+}
+
+// Coerce any stored/incoming value into a usable loadout, falling back to the
+// default whenever the input is missing or invalid.
+export function normalizeLoadout(loadout) {
+  return isValidLoadout(loadout)
+    ? [loadout[0], loadout[1]]
+    : [...DEFAULT_LOADOUT];
+}
+
+/* ======= ECONOMY: CASH ======= */
+// Cash banked from a finished run. 1 unit per 10 score, floored, never
+// negative. Phase B spends this in the shop; for now it just accumulates.
+export function cashFromScore(score) {
+  if (typeof score !== "number" || !isFinite(score) || score <= 0) return 0;
+  return Math.floor(score / 10);
+}
+
+/* ======= SETTINGS ======= */
+// Bounds for the player-facing sliders, kept here so the UI, the clamp and the
+// tests all read from one source of truth.
+export const SETTINGS_BOUNDS = {
+  sensitivity: { min: 0.001, max: 0.005 },
+  volume: { min: 0, max: 1 },
+};
+export const QUALITY_LEVELS = ["low", "medium", "high"];
+
+function clamp(v, lo, hi) {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+// Sanitise a settings object read from localStorage (or anywhere untrusted)
+// into safe, in-range values the game can apply directly.
+export function clampSettings(s) {
+  const src = s && typeof s === "object" ? s : {};
+  const sens = Number(src.sensitivity);
+  const vol = Number(src.volume);
+  const quality = QUALITY_LEVELS.includes(src.quality) ? src.quality : "high";
+  return {
+    sensitivity: clamp(
+      isFinite(sens) ? sens : 0.002,
+      SETTINGS_BOUNDS.sensitivity.min,
+      SETTINGS_BOUNDS.sensitivity.max,
+    ),
+    volume: clamp(
+      isFinite(vol) ? vol : 0.5,
+      SETTINGS_BOUNDS.volume.min,
+      SETTINGS_BOUNDS.volume.max,
+    ),
+    quality,
+  };
+}
+
+// Round-trippable JSON for the settings, always normalised on the way out.
+export function serializeSettings(s) {
+  return JSON.stringify(clampSettings(s));
+}
+export function deserializeSettings(json) {
+  try {
+    return clampSettings(JSON.parse(json));
+  } catch {
+    return clampSettings(null);
+  }
+}
+
 /* ======= DAY/NIGHT CYCLE ======= */
 export function isNight(tod) {
   return tod >= 19 || tod < 5;
