@@ -5,6 +5,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
   WEAPONS,
   CHARACTERS,
@@ -27,6 +28,8 @@ import {
   deserializeSave,
   SAVE_STORAGE_KEY,
   LEGACY_CASH_STORAGE_KEY,
+  graphicsPreset,
+  placeAlongRoads,
 } from "./game-logic.js";
 import { createRouter } from "./screens.js";
 
@@ -311,21 +314,27 @@ const baseFOV = 75;
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth, innerHeight);
-renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.5;
+// Manual reset so render stats accumulate across every composer pass in a
+// frame; WZ_RENDERINFO then reports the true per-frame draw-call total.
+renderer.info.autoReset = false;
 document.body.prepend(renderer.domElement);
 
 /* ======= POST-PROCESSING: BLOOM + CHROMATIC ABERRATION ======= */
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.3, 0.85);
+// strength is set live by the quality preset; radius 0.45 spreads the glow,
+// threshold 0.7 lets the bright neon trim/windows bloom while ordinary lit
+// surfaces stay crisp instead of washing out.
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.45, 0.45, 0.7);
 composer.addPass(bloomPass);
 // Graphics-quality bloom baseline, set by the settings screen (low/med/high).
 // The day/night loop scales around this so quality stays in effect.
-let qualityBloom = 0.55;
+let qualityBloom = 0.45;
 
 const ChromaticAberrationShader = {
   uniforms: {
@@ -376,14 +385,32 @@ const FilmGrainShader = {
       // Saturation
       float lum=dot(col.rgb,vec3(0.299,0.587,0.114));
       col.rgb=mix(vec3(lum),col.rgb,uSaturation);
-      // Slight warm tint
-      col.r+=0.01; col.b-=0.008;
+      // Faint warm-magenta grade: lift the reds/blues a touch and ease green
+      // down so the whole frame leans Vice-City neon without tinting skin.
+      col.r+=0.018; col.b+=0.006; col.g-=0.004;
       gl_FragColor=vec4(clamp(col.rgb,0.0,1.0),1.0);
     }
   `
 };
 const filmPass = new ShaderPass(FilmGrainShader);
 composer.addPass(filmPass);
+
+// Live render stats for perf measurement and automated checks. Reads the
+// renderer's per-frame counters after the last composer render.
+window.WZ_RENDERINFO = () => ({
+  calls: renderer.info.render.calls,
+  tris: renderer.info.render.triangles,
+  programs: renderer.info.programs?.length,
+});
+
+// Live render-config probe for the quality-preset checks: reports the active
+// pixel ratio, shadow-map size, whether shadows are enabled and bloom strength.
+window.WZ_CFG = () => ({
+  pixelRatio: renderer.getPixelRatio(),
+  shadowMapSize: sunLight.shadow.mapSize.x,
+  shadows: renderer.shadowMap.enabled,
+  bloom: bloomPass.strength,
+});
 
 let yaw=0, pitch=0;
 const euler = new THREE.Euler(0,0,0,'YXZ');
@@ -405,10 +432,13 @@ scene.add(ambientLight);
 const sunLight = new THREE.DirectionalLight(0xfffaed, 2.2);
 sunLight.position.set(60,100,40);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(4096,4096);
-sunLight.shadow.camera.far = 250;
-sunLight.shadow.camera.left = sunLight.shadow.camera.bottom = -100;
-sunLight.shadow.camera.right = sunLight.shadow.camera.top = 100;
+// 2048 is the default/medium map; the quality preset overrides this live.
+// The frustum is tightened to the part of the arena the player actually moves
+// through so the shadow texels land where they matter.
+sunLight.shadow.mapSize.set(2048,2048);
+sunLight.shadow.camera.far = 200;
+sunLight.shadow.camera.left = sunLight.shadow.camera.bottom = -70;
+sunLight.shadow.camera.right = sunLight.shadow.camera.top = 70;
 sunLight.shadow.bias = -0.001;
 scene.add(sunLight);
 const hemiLight = new THREE.HemisphereLight(0x88ccff, 0x556B2F, 0.7);
@@ -641,80 +671,127 @@ for(let i=0;i<30;i++){
   scene.add(p);
 }
 
+/* ======= INSTANCING / MERGE HELPERS ======= */
+// Shared scratch objects + helpers used by the city, nature and decoration
+// builders to batch repeated meshes into merged geometry or InstancedMeshes.
+const _q=new THREE.Quaternion(), _p=new THREE.Vector3(), _s=new THREE.Vector3();
+const _e=new THREE.Euler();
+function pushXf(arr, px,py,pz, sx,sy,sz, ry, color){
+  _p.set(px,py,pz); _e.set(0,ry||0,0); _q.setFromEuler(_e); _s.set(sx,sy,sz);
+  arr.push({m:new THREE.Matrix4().compose(_p,_q,_s), c:color});
+}
+// Bake a flat colour into a geometry's vertex-colour attribute so many
+// differently-coloured pieces can share one vertexColors material when merged.
+function applyVertexColor(geo, color){
+  const n=geo.attributes.position.count;
+  const c=new Float32Array(n*3);
+  for(let i=0;i<n;i++){ c[i*3]=color.r; c[i*3+1]=color.g; c[i*3+2]=color.b; }
+  geo.setAttribute('color', new THREE.BufferAttribute(c,3));
+}
+// Build an InstancedMesh from a list of {m:Matrix4, c?:Color} transforms.
+// When any entry carries a colour the mesh gets a per-instance colour buffer.
+function makeInstanced(geo, mat, xfs){
+  const mesh=new THREE.InstancedMesh(geo, mat, xfs.length);
+  let hasColor=false;
+  for(let i=0;i<xfs.length;i++){
+    mesh.setMatrixAt(i, xfs[i].m);
+    if(xfs[i].c){ mesh.setColorAt(i, xfs[i].c); hasColor=true; }
+  }
+  mesh.instanceMatrix.needsUpdate=true;
+  if(hasColor && mesh.instanceColor) mesh.instanceColor.needsUpdate=true;
+  scene.add(mesh);
+  return mesh;
+}
+
 /* ======= NATURE ======= */
+// Trees were 50 little groups of trunk + leaf blobs (~250 meshes). Each tree's
+// pieces are now baked (with their colour) into one geometry and the whole set
+// merged into a single mesh. Same shapes/placement; one draw call for the lot.
+const treeGeos=[];
 function mkTree(x,z,type){
-  const g=new THREE.Group();
-  const trunkH = 2+Math.random()*2;
-  const trunk=new THREE.Mesh(
-    new THREE.CylinderGeometry(0.15+Math.random()*0.1, 0.25+Math.random()*0.15, trunkH, 8),
-    new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(0.07,0.5,0.25+Math.random()*0.1),roughness:0.95})
-  );
-  trunk.position.y=trunkH/2; trunk.castShadow=true; g.add(trunk);
+  const trunkH=2+Math.random()*2;
+  const tg=new THREE.CylinderGeometry(0.15+Math.random()*0.1, 0.25+Math.random()*0.15, trunkH, 8);
+  tg.translate(0,trunkH/2,0); applyVertexColor(tg, new THREE.Color().setHSL(0.07,0.5,0.25+Math.random()*0.1));
+  treeGeos.push(tg.translate(x,0,z));
   if(type===0){
     for(let i=0;i<4;i++){
       const s=2.2-i*0.5+Math.random()*0.5;
-      const leaf=new THREE.Mesh(new THREE.SphereGeometry(s,8,8),
-        new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(0.28+Math.random()*0.08,0.6+Math.random()*0.3,0.25+Math.random()*0.15),roughness:0.8}));
-      leaf.position.y=trunkH+i*0.9+0.5; leaf.scale.y=0.65; leaf.castShadow=true; g.add(leaf);
+      const lg=new THREE.SphereGeometry(s,8,8); lg.scale(1,0.65,1); lg.translate(x,trunkH+i*0.9+0.5,z);
+      applyVertexColor(lg, new THREE.Color().setHSL(0.28+Math.random()*0.08,0.6+Math.random()*0.3,0.25+Math.random()*0.15));
+      treeGeos.push(lg);
     }
   } else if(type===1){
     for(let i=0;i<5;i++){
       const s=2.5-i*0.45;
-      const leaf=new THREE.Mesh(new THREE.ConeGeometry(s,1.8,8),
-        new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(0.32,0.7,0.18+Math.random()*0.1),roughness:0.85}));
-      leaf.position.y=trunkH+i*1.2; leaf.castShadow=true; g.add(leaf);
+      const lg=new THREE.ConeGeometry(s,1.8,8); lg.translate(x,trunkH+i*1.2,z);
+      applyVertexColor(lg, new THREE.Color().setHSL(0.32,0.7,0.18+Math.random()*0.1));
+      treeGeos.push(lg);
     }
   } else {
     for(let i=0;i<3;i++){
       const s=1+Math.random()*1;
-      const leaf=new THREE.Mesh(new THREE.SphereGeometry(s,6,6),
-        new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(0.3,0.5+Math.random()*0.3,0.2+Math.random()*0.12),roughness:0.9}));
-      leaf.position.set((Math.random()-0.5)*1.5, 0.8+Math.random()*0.5, (Math.random()-0.5)*1.5);
-      leaf.castShadow=true; g.add(leaf);
+      const lg=new THREE.SphereGeometry(s,6,6);
+      lg.translate(x+(Math.random()-0.5)*1.5, trunkH+0.8+Math.random()*0.5, z+(Math.random()-0.5)*1.5);
+      applyVertexColor(lg, new THREE.Color().setHSL(0.3,0.5+Math.random()*0.3,0.2+Math.random()*0.12));
+      treeGeos.push(lg);
     }
   }
-  g.position.set(x,0,z); scene.add(g);
 }
 for(let i=0;i<50;i++){
   const angle=Math.random()*Math.PI*2, dist=15+Math.random()*60;
   mkTree(Math.cos(angle)*dist, Math.sin(angle)*dist, Math.floor(Math.random()*3));
 }
+const treeMesh=new THREE.Mesh(mergeGeometries(treeGeos),
+  new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.85}));
+treeMesh.castShadow=true; scene.add(treeMesh);
 
+// Flowers and grass used to be 200 + 300 little groups (~1300 meshes). Each is
+// now a single InstancedMesh: one for stems, heads, grass blades. Per-instance
+// colour keeps the speckled meadow look; placement matches the old loops.
 const flowerColors=[0xff6b6b,0xffd93d,0x6bcbff,0xff6bff,0xffa500,0xff69b4,0xffaaaa,0xaaffaa,0xffffaa,0xee88ff];
-for(let i=0;i<200;i++){
-  const fc=flowerColors[Math.floor(Math.random()*flowerColors.length)];
-  const stem=new THREE.Mesh(new THREE.CylinderGeometry(0.01,0.015,0.2+Math.random()*0.15,4),
-    new THREE.MeshStandardMaterial({color:0x3a7a3a}));
-  const head=new THREE.Mesh(new THREE.SphereGeometry(0.06+Math.random()*0.06,6,6),
-    new THREE.MeshStandardMaterial({color:fc,emissive:fc,emissiveIntensity:0.1}));
-  head.position.y=0.12;
-  const fg=new THREE.Group(); fg.add(stem); fg.add(head);
-  fg.position.set((Math.random()-0.5)*90, 0.1, (Math.random()-0.5)*90);
-  scene.add(fg);
-}
-
-for(let i=0;i<300;i++){
-  const bunchG=new THREE.Group();
-  for(let j=0;j<3;j++){
-    const h=0.3+Math.random()*0.4;
-    const blade=new THREE.Mesh(new THREE.ConeGeometry(0.03,h,3),
-      new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(0.28+Math.random()*0.06,0.5,0.3+Math.random()*0.15)}));
-    blade.position.set((Math.random()-0.5)*0.15, h/2, (Math.random()-0.5)*0.15);
-    blade.rotation.set(0,Math.random()*Math.PI,(Math.random()-0.5)*0.4);
-    bunchG.add(blade);
+{
+  const stemXf=[], headXf=[];
+  for(let i=0;i<200;i++){
+    const fc=new THREE.Color(flowerColors[Math.floor(Math.random()*flowerColors.length)]);
+    const x=(Math.random()-0.5)*90, z=(Math.random()-0.5)*90;
+    pushXf(stemXf, x,0.1,z, 1,1,1, 0, null);
+    pushXf(headXf, x,0.22,z, 1,1,1, 0, fc);
   }
-  bunchG.position.set((Math.random()-0.5)*100, 0, (Math.random()-0.5)*100);
-  scene.add(bunchG);
+  makeInstanced(new THREE.CylinderGeometry(0.012,0.015,0.28,4),
+    new THREE.MeshStandardMaterial({color:0x3a7a3a}), stemXf);
+  const headMat=new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xffffff,emissiveIntensity:0.1});
+  makeInstanced(new THREE.SphereGeometry(0.08,6,6), headMat, headXf);
+}
+{
+  const bladeXf=[];
+  for(let i=0;i<300;i++){
+    const cx=(Math.random()-0.5)*100, cz=(Math.random()-0.5)*100;
+    const col=new THREE.Color().setHSL(0.28+Math.random()*0.06,0.5,0.3+Math.random()*0.15);
+    for(let j=0;j<3;j++){
+      const h=(0.3+Math.random()*0.4)/0.5; // scale relative to the 0.5-tall template
+      _p.set(cx+(Math.random()-0.5)*0.15, (0.5*h)/2, cz+(Math.random()-0.5)*0.15);
+      _e.set(0,Math.random()*Math.PI,(Math.random()-0.5)*0.4); _q.setFromEuler(_e); _s.set(1,h,1);
+      bladeXf.push({m:new THREE.Matrix4().compose(_p,_q,_s), c:col});
+    }
+  }
+  makeInstanced(new THREE.ConeGeometry(0.03,0.5,3),
+    new THREE.MeshStandardMaterial({vertexColors:true}), bladeXf);
 }
 
-for(let i=0;i<30;i++){
-  const rg=new THREE.DodecahedronGeometry(0.3+Math.random()*0.8, 0);
-  const rm=new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(0,0,0.35+Math.random()*0.2),roughness:0.95});
-  const rock=new THREE.Mesh(rg,rm);
-  rock.position.set((Math.random()-0.5)*80, 0.15, (Math.random()-0.5)*80);
-  rock.rotation.set(Math.random(),Math.random(),Math.random());
-  rock.scale.y=0.5+Math.random()*0.3;
-  rock.castShadow=true; scene.add(rock);
+// Scatter rocks — one InstancedMesh (was 30 separate meshes).
+{
+  const rockXf=[];
+  for(let i=0;i<30;i++){
+    const sc=0.3+Math.random()*0.8;
+    _p.set((Math.random()-0.5)*80, 0.15, (Math.random()-0.5)*80);
+    _e.set(Math.random(),Math.random(),Math.random()); _q.setFromEuler(_e);
+    _s.set(sc, sc*(0.5+Math.random()*0.3), sc);
+    rockXf.push({m:new THREE.Matrix4().compose(_p,_q,_s),
+      c:new THREE.Color().setHSL(0,0,0.35+Math.random()*0.2)});
+  }
+  const rockMesh=makeInstanced(new THREE.DodecahedronGeometry(1,0),
+    new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.95}), rockXf);
+  rockMesh.castShadow=true;
 }
 
 // Animated water shader with waves and reflections
@@ -768,12 +845,16 @@ const waterMat=new THREE.ShaderMaterial({
 });
 const water=new THREE.Mesh(waterGeo,waterMat);
 water.rotation.x=-Math.PI/2; water.position.set(20,0.08,-20); scene.add(water);
-for(let i=0;i<20;i++){
-  const a=i/20*Math.PI*2;
-  const rg=new THREE.DodecahedronGeometry(0.4+Math.random()*0.3,0);
-  const rock=new THREE.Mesh(rg,new THREE.MeshStandardMaterial({color:0x777777,roughness:0.9}));
-  rock.position.set(20+Math.cos(a)*6.3, 0.15, -20+Math.sin(a)*6.3);
-  rock.scale.y=0.5; scene.add(rock);
+{
+  const shoreXf=[];
+  for(let i=0;i<20;i++){
+    const a=i/20*Math.PI*2, sc=0.4+Math.random()*0.3;
+    _p.set(20+Math.cos(a)*6.3, 0.15, -20+Math.sin(a)*6.3);
+    _q.identity(); _s.set(sc,sc*0.5,sc);
+    shoreXf.push({m:new THREE.Matrix4().compose(_p,_q,_s)});
+  }
+  makeInstanced(new THREE.DodecahedronGeometry(1,0),
+    new THREE.MeshStandardMaterial({color:0x777777,roughness:0.9}), shoreXf);
 }
 
 const butterflies=[];
@@ -836,84 +917,216 @@ for(let gx=-SPAN; gx<=SPAN; gx++) for(let gz=-SPAN; gz<=SPAN; gz++){
   }
 }
 // Miami pastel art-deco bodies; neon trim colours glow through the bloom.
+// The whole city used to be thousands of separate meshes (a body, roof, neon
+// band, two corner strips and a fistful of window quads PER building, plus a
+// dash mesh every few metres). That was the main draw-call cost. Now the
+// static opaque parts (bodies, roofs, asphalt) are merged into a single mesh
+// each, and every repeated emissive/glass quad is an InstancedMesh sharing one
+// geometry. The look is identical; collision still reads buildingData.
 const bColors=[0x7fd8d0,0xffb3c6,0xffe5b4,0xc8b6ff,0xa0e7e5,0xffc6a0,0xe8c1ff];
 const neonColors=[0xff2e88,0x00e5ff,0xffa028,0xf15bb5,0x29ffd6];
+
+// Geometry templates reused by every building.
+const bandGeo=new THREE.BoxGeometry(1,0.35,1);          // scaled per band
+const stripGeo=new THREE.BoxGeometry(0.18,1,0.18);      // scaled per strip
+const winGeo=new THREE.PlaneGeometry(1,1.3);
+const _roofCol=new THREE.Color(0xe8dcc8);
+
+// Accumulators: merged static geometry + per-instance transforms/colours.
+const bodyGeos=[], roofGeos=[];
+const bandXf=[], stripXf=[], litXf=[], glassXf=[];     // {m:Matrix4, c?:Color}
+
 buildingData.forEach(([bx,bz,bw,bh,bd])=>{
-  const mat=new THREE.MeshStandardMaterial({color:bColors[Math.floor(Math.random()*bColors.length)],roughness:0.6,metalness:0.1});
-  const m=new THREE.Mesh(new THREE.BoxGeometry(bw,bh,bd),mat);
-  m.position.set(bx,bh/2,bz); m.castShadow=true; m.receiveShadow=true; scene.add(m);
+  const bodyCol=new THREE.Color(bColors[Math.floor(Math.random()*bColors.length)]);
+  const bg=new THREE.BoxGeometry(bw,bh,bd); bg.translate(bx,bh/2,bz);
+  applyVertexColor(bg, bodyCol); bodyGeos.push(bg);
   // flat art-deco cap
-  const roof=new THREE.Mesh(new THREE.BoxGeometry(bw+0.6,0.5,bd+0.6),new THREE.MeshStandardMaterial({color:0xe8dcc8,roughness:0.6}));
-  roof.position.set(bx,bh+0.25,bz); roof.castShadow=true; scene.add(roof);
+  const rg=new THREE.BoxGeometry(bw+0.6,0.5,bd+0.6); rg.translate(bx,bh+0.25,bz);
+  applyVertexColor(rg, _roofCol); roofGeos.push(rg);
   // glowing neon band near the roofline + two vertical corner strips
-  const nc=neonColors[Math.floor(Math.random()*neonColors.length)];
-  const neonMat=new THREE.MeshBasicMaterial({color:nc}); neonMat.toneMapped=false;
-  const band=new THREE.Mesh(new THREE.BoxGeometry(bw+0.15,0.35,bd+0.15),neonMat);
-  band.position.set(bx,bh-1.6,bz); scene.add(band);
-  for(const sx of [-1,1]){
-    const strip=new THREE.Mesh(new THREE.BoxGeometry(0.18,bh*0.8,0.18),neonMat);
-    strip.position.set(bx+sx*bw/2, bh*0.5, bz+bd/2); scene.add(strip);
-  }
-  // lit windows (some glowing neon, some dark glass)
-  const glassMat=new THREE.MeshStandardMaterial({color:0x223355,roughness:0.1,metalness:0.7,transparent:true,opacity:0.6});
-  const litMat=new THREE.MeshBasicMaterial({color:nc,transparent:true,opacity:0.5}); litMat.toneMapped=false;
+  const nc=new THREE.Color(neonColors[Math.floor(Math.random()*neonColors.length)]);
+  pushXf(bandXf, bx,bh-1.6,bz, bw+0.15,1,bd+0.15, 0, nc);
+  for(const sx of [-1,1]) pushXf(stripXf, bx+sx*bw/2, bh*0.5, bz+bd/2, 1, bh*0.8, 1, 0, nc);
+  // lit windows (some glowing neon, some dark glass) — same placement as before
   for(let f=0;f<Math.floor(bh/3);f++) for(let wi=0;wi<2;wi++){
     if(Math.random()<0.25) continue;
-    const wm=new THREE.Mesh(new THREE.PlaneGeometry(1,1.3), Math.random()<0.3?litMat:glassMat);
+    const lit=Math.random()<0.3;
     const side=Math.random()>0.5?1:-1;
-    if(Math.random()>0.5){wm.position.set(bx+(wi-0.5)*2.5, f*3+2.5, bz+bd/2*side+0.02*side);}
-    else{wm.position.set(bx+bw/2*side+0.02*side, f*3+2.5, bz+(wi-0.5)*2.5);wm.rotation.y=Math.PI/2;}
-    scene.add(wm);
+    const arr=lit?litXf:glassXf;
+    if(Math.random()>0.5) pushXf(arr, bx+(wi-0.5)*2.5, f*3+2.5, bz+bd/2*side+0.02*side, 1,1,1, 0, lit?nc:null);
+    else pushXf(arr, bx+bw/2*side+0.02*side, f*3+2.5, bz+(wi-0.5)*2.5, 1,1,1, Math.PI/2, lit?nc:null);
   }
 });
 
+// One merged mesh for all building bodies, one for all roofs.
+const cityBodyMesh=new THREE.Mesh(mergeGeometries(bodyGeos),
+  new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.6,metalness:0.1}));
+cityBodyMesh.castShadow=true; cityBodyMesh.receiveShadow=true; scene.add(cityBodyMesh);
+const cityRoofMesh=new THREE.Mesh(mergeGeometries(roofGeos),
+  new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.6}));
+cityRoofMesh.castShadow=true; scene.add(cityRoofMesh);
+
+// Instanced neon bands + corner strips (basic, tone-mapping off so they bloom).
+const neonBandMat=new THREE.MeshBasicMaterial(); neonBandMat.toneMapped=false; neonBandMat.vertexColors=true;
+makeInstanced(bandGeo, neonBandMat, bandXf);
+const neonStripMat=new THREE.MeshBasicMaterial(); neonStripMat.toneMapped=false; neonStripMat.vertexColors=true;
+makeInstanced(stripGeo, neonStripMat, stripXf);
+// Instanced lit windows (neon-coloured per building) and dark glass panes.
+const litMat=new THREE.MeshBasicMaterial({transparent:true,opacity:0.5,vertexColors:true}); litMat.toneMapped=false;
+makeInstanced(winGeo, litMat, litXf);
+const glassMat=new THREE.MeshStandardMaterial({color:0x223355,roughness:0.1,metalness:0.7,transparent:true,opacity:0.6});
+makeInstanced(winGeo, glassMat, glassXf);
+
 // Street grid: dark asphalt strips with a dashed centre line, laid where
-// the roads run between the blocks.
-const roadMat=new THREE.MeshStandardMaterial({color:0x14141c,roughness:0.85,metalness:0.1});
-const lineMat=new THREE.MeshBasicMaterial({color:0xffd23f}); lineMat.toneMapped=false;
+// the roads run between the blocks. Roads merge into one mesh; the dashes
+// (one mesh every 6m before) become a single InstancedMesh.
 const roadAt=[-60,-20,20,60], roadLen=GRID*(2*SPAN+1);
+const roadGeos=[], dashXf=[];
+const dashGeo=new THREE.PlaneGeometry(0.4,2);
 for(const r of roadAt){
   for(const axis of ['x','z']){
-    const road=new THREE.Mesh(new THREE.PlaneGeometry(ROAD,roadLen),roadMat);
-    road.rotation.x=-Math.PI/2;
-    if(axis==='x'){road.position.set(r,0.02,0);} else {road.rotation.z=Math.PI/2;road.position.set(0,0.02,r);}
-    road.receiveShadow=true; scene.add(road);
+    const rg=new THREE.PlaneGeometry(ROAD,roadLen);
+    if(axis==='x'){ rg.rotateX(-Math.PI/2); rg.translate(r,0.02,0); }
+    else { rg.rotateX(-Math.PI/2); rg.rotateZ(Math.PI/2); rg.translate(0,0.02,r); }
+    roadGeos.push(rg);
+    // Dashes lie flat (rotateX -PI/2); z-running ones turn 90deg to follow the road.
     for(let d=-roadLen/2+3; d<roadLen/2; d+=6){
-      const dash=new THREE.Mesh(new THREE.PlaneGeometry(0.4,2),lineMat);
-      dash.rotation.x=-Math.PI/2;
-      if(axis==='x'){dash.position.set(r,0.03,d);} else {dash.rotation.z=Math.PI/2;dash.position.set(d,0.03,r);}
-      scene.add(dash);
+      if(axis==='x') _e.set(-Math.PI/2,0,0); else _e.set(-Math.PI/2,Math.PI/2,0);
+      _p.set(axis==='x'?r:d, 0.03, axis==='x'?d:r); _q.setFromEuler(_e); _s.set(1,1,1);
+      dashXf.push({m:new THREE.Matrix4().compose(_p,_q,_s)});
     }
   }
 }
+const roadMesh=new THREE.Mesh(mergeGeometries(roadGeos),
+  new THREE.MeshStandardMaterial({color:0x14141c,roughness:0.85,metalness:0.1}));
+roadMesh.receiveShadow=true; scene.add(roadMesh);
+const dashMat=new THREE.MeshBasicMaterial({color:0xffd23f}); dashMat.toneMapped=false;
+makeInstanced(dashGeo, dashMat, dashXf);
 
-// Palm trees lining the streets — the Vice City signature.
-function mkPalm(x,z){
-  const g=new THREE.Group();
-  const h=4+Math.random()*2.5;
-  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.18,0.28,h,7),new THREE.MeshStandardMaterial({color:0x8a6b4a,roughness:0.9}));
-  trunk.position.y=h/2; trunk.castShadow=true; g.add(trunk);
-  const frondMat=new THREE.MeshStandardMaterial({color:0x2f9e5a,roughness:0.8,side:THREE.DoubleSide});
-  for(let i=0;i<7;i++){
-    const fr=new THREE.Mesh(new THREE.PlaneGeometry(0.5,3.2),frondMat);
-    fr.geometry.translate(0,1.4,0);
-    fr.position.y=h; fr.rotation.y=(i/7)*Math.PI*2; fr.rotation.x=-0.5-Math.random()*0.3;
-    g.add(fr);
-  }
-  g.position.set(x,0,z); scene.add(g);
-}
+// Palm trees lining the streets — the Vice City signature. One palm's trunk +
+// fronds are merged into a single geometry, then the whole palm is instanced.
+const palmPos=[];
 for(const r of roadAt) for(let d=-roadLen/2+8; d<roadLen/2; d+=22){
-  mkPalm(r+ROAD/2+1.5, d); mkPalm(d, r+ROAD/2+1.5);
+  palmPos.push([r+ROAD/2+1.5, d]); palmPos.push([d, r+ROAD/2+1.5]);
+}
+{
+  const PH=5; // shared palm height; per-palm scale jitters the look
+  const trunkG=new THREE.CylinderGeometry(0.18,0.28,PH,7); trunkG.translate(0,PH/2,0);
+  applyVertexColor(trunkG, new THREE.Color(0x8a6b4a));
+  const frondGs=[];
+  for(let i=0;i<7;i++){
+    const fr=new THREE.PlaneGeometry(0.5,3.2); fr.translate(0,1.4,0);
+    fr.rotateX(-0.5-Math.random()*0.3); fr.rotateY((i/7)*Math.PI*2); fr.translate(0,PH,0);
+    applyVertexColor(fr, new THREE.Color(0x2f9e5a)); frondGs.push(fr);
+  }
+  const palmGeo=mergeGeometries([trunkG, ...frondGs]);
+  const palmMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.85,side:THREE.DoubleSide});
+  const palmXf=palmPos.map(([x,z])=>{ const sc=0.85+Math.random()*0.45;
+    _p.set(x,0,z); _e.set(0,Math.random()*Math.PI*2,0); _q.setFromEuler(_e); _s.set(1,sc,1);
+    return {m:new THREE.Matrix4().compose(_p,_q,_s)}; });
+  const palmMesh=makeInstanced(palmGeo, palmMat, palmXf);
+  palmMesh.castShadow=true;
 }
 
-for(let i=0;i<10;i++){
-  const a=(i/10)*Math.PI*2+0.3;
-  const bg=new THREE.Group();
-  for(let r=0;r<2;r++) for(let j=0;j<(r?3:4);j++){
-    const bag=new THREE.Mesh(new THREE.CylinderGeometry(0.25,0.3,0.8,8),new THREE.MeshStandardMaterial({color:0x9a8a6a,roughness:0.95}));
-    bag.rotation.z=Math.PI/2; bag.position.set(j*0.6-(r?0.6:0.9), 0.25+r*0.45, 0); bag.castShadow=true; bg.add(bag);
+// Sandbag rings around the plaza — the cylinders become one InstancedMesh.
+{
+  const bagXf=[];
+  for(let i=0;i<10;i++){
+    const a=(i/10)*Math.PI*2+0.3;
+    const cx=Math.cos(a)*12, cz=Math.sin(a)*12;
+    for(let r=0;r<2;r++) for(let j=0;j<(r?3:4);j++){
+      const lx=j*0.6-(r?0.6:0.9), ly=0.25+r*0.45;
+      _p.set(cx+Math.cos(a)*lx, ly, cz+Math.sin(a)*lx);
+      _e.set(0,a,Math.PI/2); _q.setFromEuler(_e); _s.set(1,1,1);
+      bagXf.push({m:new THREE.Matrix4().compose(_p,_q,_s)});
+    }
   }
-  bg.position.set(Math.cos(a)*12, 0, Math.sin(a)*12); bg.rotation.y=a; scene.add(bg);
+  const bagGeo=new THREE.CylinderGeometry(0.25,0.3,0.8,8);
+  const bagMesh=makeInstanced(bagGeo, new THREE.MeshStandardMaterial({color:0x9a8a6a,roughness:0.95}), bagXf);
+  bagMesh.castShadow=true;
+}
+
+/* ======= VICE CITY DECORATION (instanced, decoration only) =======
+   Parked cars, street lights and neon billboards. All instanced/merged so the
+   added cost is a handful of draw calls. None of these collide: they're set
+   clear of the spawn plaza and off the building footprints, and are NOT added
+   to buildingData (which collision + minimap read), so they stay decorative. */
+const _halfGrid=roadLen/2;
+// reject a point that sits inside any building footprint (with a little margin)
+function insideAnyBuilding(x,z,pad){
+  for(const [bx,bz,bw,bd] of buildingData.map(b=>[b[0],b[1],b[2],b[4]])){
+    if(Math.abs(x-bx)<bw/2+pad && Math.abs(z-bz)<bd/2+pad) return true;
+  }
+  return false;
+}
+
+// --- Street lights: thin pole + glowing emissive head, down each kerb. ---
+{
+  const POLE_H=4.2;
+  const poleGeo=new THREE.CylinderGeometry(0.07,0.09,POLE_H,5); poleGeo.translate(0,POLE_H/2,0);
+  const armGeo=new THREE.BoxGeometry(0.06,0.06,0.9); armGeo.translate(0,POLE_H-0.1,0.45);
+  const lampGeo=mergeGeometries([poleGeo, armGeo]);
+  const headGeo=new THREE.SphereGeometry(0.18,8,8); headGeo.translate(0,POLE_H-0.1,0.9);
+  const poleXf=[], headXf=[];
+  const lightPts=placeAlongRoads({roads:roadAt, half:_halfGrid, spacing:18, offset:ROAD/2+1.2, skipRadius:18, startPad:9});
+  const warmHead=new THREE.Color(0xffd27f);
+  for(const {x,z,axis} of lightPts){
+    if(insideAnyBuilding(x,z,1.5)) continue;
+    const ry=axis==='x'? (x>=0?-Math.PI/2:Math.PI/2) : (z>=0?0:Math.PI);
+    pushXf(poleXf, x,0,z, 1,1,1, ry, null);
+    pushXf(headXf, x,0,z, 1,1,1, ry, warmHead);
+  }
+  makeInstanced(lampGeo, new THREE.MeshStandardMaterial({color:0x2a2a33,roughness:0.6,metalness:0.5}), poleXf);
+  const headMat=new THREE.MeshBasicMaterial({vertexColors:true}); headMat.toneMapped=false;
+  makeInstanced(headGeo, headMat, headXf);
+}
+
+// --- Parked cars: low-poly body + roof + 4 wheels merged, instanced. ---
+{
+  const bodyG=new THREE.BoxGeometry(1.7,0.55,3.6); bodyG.translate(0,0.55,0);
+  const roofG=new THREE.BoxGeometry(1.5,0.5,1.8); roofG.translate(0,1.05,-0.2);
+  applyVertexColor(bodyG, new THREE.Color(0xffffff)); applyVertexColor(roofG, new THREE.Color(0xeeeeee));
+  const wheels=[];
+  for(const wx of [-0.85,0.85]) for(const wz of [-1.2,1.2]){
+    const w=new THREE.CylinderGeometry(0.36,0.36,0.3,10); w.rotateZ(Math.PI/2); w.translate(wx,0.36,wz);
+    applyVertexColor(w, new THREE.Color(0x111111)); wheels.push(w);
+  }
+  const carGeo=mergeGeometries([bodyG, roofG, ...wheels]);
+  const carMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.35,metalness:0.4});
+  const carColors=[0xff2e88,0x00e5ff,0xffa028,0x29ffd6,0xf15bb5,0xffffff,0x222233];
+  const carPts=placeAlongRoads({roads:roadAt, half:_halfGrid, spacing:34, offset:ROAD/2-2.2, skipRadius:24, startPad:14});
+  const carXf=[]; let ci=0;
+  for(const {x,z,axis} of carPts){
+    if(carXf.length>=26) break;
+    if(insideAnyBuilding(x,z,2.2)) continue;
+    const ry=axis==='x'?Math.PI/2:0;
+    const tint=new THREE.Color(carColors[(ci++*3+1)%carColors.length]);
+    pushXf(carXf, x,0,z, 1,1,1, ry, null);
+    // per-instance colour tints the whole car (body+roof+wheels) toward a neon hue
+    carXf[carXf.length-1].c=tint;
+  }
+  makeInstanced(carGeo, carMat, carXf);
+}
+
+// --- Neon billboards: a few upright emissive signs beside buildings. ---
+{
+  const signGeo=new THREE.PlaneGeometry(3.4,1.7);
+  const frameGeo=new THREE.BoxGeometry(3.7,2.0,0.12);
+  applyVertexColor(frameGeo, new THREE.Color(0x14141c));
+  const signColors=[0xff2e88,0x00e5ff,0xffa028,0xf15bb5,0x29ffd6,0xffd23f];
+  const signXf=[], frameXf=[];
+  // hand-placed near a ring of buildings, raised up the facade, facing the plaza
+  const spots=[[-40,-20,0],[40,-20,Math.PI],[-20,40,Math.PI/2],[20,-60,-Math.PI/2],
+    [-60,20,Math.PI/2],[60,40,-Math.PI/2],[20,60,0],[-20,-60,Math.PI]];
+  spots.forEach(([x,z,ry],i)=>{
+    // nudge the sign forward along the frame's facing so it sits on the front
+    const fx=x+Math.sin(ry)*0.09, fz=z+Math.cos(ry)*0.09;
+    pushXf(frameXf, x,9,z, 1,1,1, ry, null);
+    pushXf(signXf, fx,9,fz, 1,1,1, ry, new THREE.Color(signColors[i%signColors.length]));
+  });
+  makeInstanced(frameGeo, new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.7}), frameXf);
+  const signMat=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide}); signMat.toneMapped=false;
+  makeInstanced(signGeo, signMat, signXf);
 }
 
 /* ======= WEATHER ======= */
@@ -2607,7 +2820,7 @@ document.getElementById('resumeBtn').addEventListener('click', ()=>{
 function persistMenuSettings(){
   try{
     const cur=JSON.parse(localStorage.getItem('warzone-settings')||'{}');
-    localStorage.setItem('warzone-settings',JSON.stringify({sensitivity:S.sensitivity,volume:S.masterVolume,quality:S.quality||cur.quality||'high'}));
+    localStorage.setItem('warzone-settings',JSON.stringify({sensitivity:S.sensitivity,volume:S.masterVolume,quality:S.quality||cur.quality||'medium'}));
   }catch(e){}
 }
 document.getElementById('sens-slider').addEventListener('input', e=>{
@@ -2800,11 +3013,30 @@ function applySettings(s){
   S.sensitivity=s.sensitivity;
   S.masterVolume=s.volume;
   if(masterGain) masterGain.gain.value=s.volume;
-  const ratios={low:1,medium:1.5,high:Math.min(devicePixelRatio,2)};
-  const bloom={low:0.25,medium:0.4,high:0.55};
-  renderer.setPixelRatio(ratios[s.quality]||ratios.high);
-  composer.setPixelRatio(ratios[s.quality]||ratios.high);
-  qualityBloom=bloom[s.quality]||bloom.high;
+  // graphicsPreset (game-logic) maps low/med/high to the real render knobs:
+  // pixel-ratio cap, shadow-map size, shadows on/off and bloom strength. Changing
+  // the Settings dropdown calls this live, so quality takes effect immediately.
+  const g=graphicsPreset(s.quality, devicePixelRatio);
+  renderer.setPixelRatio(g.pixelRatio);
+  composer.setPixelRatio(g.pixelRatio);
+  // Toggling shadowMap.enabled at runtime changes the shaders every lit
+  // material needs, so the materials compiled before the switch must be flagged
+  // for a rebuild — otherwise three reads a now-missing shadow uniform and
+  // throws inside refreshMaterialUniforms. Only do the (cheap one-off) traversal
+  // when the on/off state actually changes.
+  if(renderer.shadowMap.enabled!==g.shadows){
+    renderer.shadowMap.enabled=g.shadows;
+    scene.traverse(o=>{ if(o.material){ const m=o.material;
+      (Array.isArray(m)?m:[m]).forEach(mm=>{mm.needsUpdate=true;}); } });
+  }
+  sunLight.castShadow=g.shadows;
+  // Resolution change is queued for the next shadow pass; three reallocates the
+  // depth target itself when mapSize differs.
+  if(sunLight.shadow.mapSize.x!==g.shadowMapSize){
+    sunLight.shadow.mapSize.set(g.shadowMapSize,g.shadowMapSize);
+    sunLight.shadow.needsUpdate=true;
+  }
+  qualityBloom=g.bloom;
   bloomPass.strength=qualityBloom;
   S.quality=s.quality;
   // Keep the in-game pause sliders in sync with the persisted settings.
@@ -2977,6 +3209,7 @@ function spawnSparks(pos,count){
 let lastTime=performance.now();
 function animate(){
   requestAnimationFrame(animate);
+  renderer.info.reset();
   frameCount++;
   const now=performance.now();
   let rawDelta=Math.min((now-lastTime)/1000,0.1);
