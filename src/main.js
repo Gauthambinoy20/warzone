@@ -194,7 +194,7 @@ const S = {
   waveTransition:false, waveCountdown:0,
   recoilIndex:0, recoilResetTimer:0, headshots:0,
   grenades:3, maxGrenades:3, grenadeTimer:0,
-  timeOfDay:10, timeRate:1/60,
+  timeOfDay:18.3, timeRate:1/300,
   flashlightOn:false, flashlightBattery:100, flashlightAutoEnabled:false
 };
 function weapon(){ return WEAPONS[S.weaponIdx]; }
@@ -366,10 +366,10 @@ scene.add(hemiLight);
 scene.add(new THREE.DirectionalLight(0xaaccff, 0.4)).position.set(-40,30,-20);
 
 // Sun
-const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(5,16,16), new THREE.MeshBasicMaterial({color:0xffee88}));
+const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(7,16,16), new THREE.MeshBasicMaterial({color:0xff9a3c}));
 sunMesh.material.toneMapped = false;
 sunMesh.position.set(60,100,40); scene.add(sunMesh);
-const sunGlow = new THREE.Mesh(new THREE.SphereGeometry(10,16,16), new THREE.MeshBasicMaterial({color:0xffee88,transparent:true,opacity:0.15}));
+const sunGlow = new THREE.Mesh(new THREE.SphereGeometry(16,16,16), new THREE.MeshBasicMaterial({color:0xff6a8c,transparent:true,opacity:0.22}));
 sunGlow.position.copy(sunMesh.position); scene.add(sunGlow);
 
 for(let i=0;i<8;i++){
@@ -467,13 +467,15 @@ function updateDayNightCycle(delta){
   moonMesh.material.opacity=darkness*0.9;moonGlow.material.opacity=darkness*0.12;
   starsMat.opacity=darkness*0.8;sunMesh.visible=sunY>-10;sunGlow.visible=sunY>-10;
   let topCol,botCol,bgCol,sI,aI,hI,xp,sC;
-  const dayTop=new THREE.Color(0x0066ee),dayBot=new THREE.Color(0x99ccff),dayBg=new THREE.Color(0x87CEEB);
-  const nightTop=new THREE.Color(0x0a0a2e),nightBot=new THREE.Color(0x111133),nightBg=new THREE.Color(0x080820);
-  const dawnBot=new THREE.Color(0xff8866),dawnBg=new THREE.Color(0xee8855);
-  const duskBot=new THREE.Color(0xff9944),duskBg=new THREE.Color(0xffaa55);
+  // Vice City palette — 80s Miami: warm teal daytime, neon-magenta sunset,
+  // and a purple city night instead of black.
+  const dayTop=new THREE.Color(0x1aa6e8),dayBot=new THREE.Color(0xffc8a8),dayBg=new THREE.Color(0x5fc8e8);
+  const nightTop=new THREE.Color(0x1a0b3e),nightBot=new THREE.Color(0x5e2a7e),nightBg=new THREE.Color(0x2a1248);
+  const dawnBot=new THREE.Color(0xff6b9d),dawnBg=new THREE.Color(0xff8e6b);
+  const duskBot=new THREE.Color(0xff4d8d),duskBg=new THREE.Color(0xff7e5f);
   if(tod>=7&&tod<=17){topCol=dayTop;botCol=dayBot;bgCol=dayBg;sI=2.2;aI=0.9;hI=0.7;xp=1.5;sC=0xfffaed;}
   else if(tod>=5&&tod<7){const t=(tod-5)/2;topCol=lerpColor(nightTop,dayTop,t);botCol=lerpColor(dawnBot,dayBot,t);bgCol=lerpColor(dawnBg,dayBg,t);sI=0.3+t*1.9;aI=0.15+t*0.75;hI=0.2+t*0.5;xp=0.8+t*0.7;sC=t<0.5?0xffaa66:0xfffaed;}
-  else if(tod>17&&tod<19){const t=(tod-17)/2;topCol=lerpColor(dayTop,nightTop,t);botCol=lerpColor(dayBot,duskBot,t*0.7);bgCol=lerpColor(dayBg,duskBg,t*0.5);sI=2.2-t*2.0;aI=0.9-t*0.75;hI=0.7-t*0.5;xp=1.5-t*0.5;sC=0xffaa44;}
+  else if(tod>17&&tod<19){const t=(tod-17)/2;topCol=lerpColor(dayTop,nightTop,t);botCol=lerpColor(dayBot,duskBot,t*0.95);bgCol=lerpColor(dayBg,duskBg,t*0.7);sI=2.2-t*2.0;aI=0.9-t*0.7;hI=0.7-t*0.4;xp=1.6-t*0.35;sC=0xff6a33;}
   else{topCol=nightTop;botCol=nightBot;bgCol=nightBg;sI=0.1;aI=0.15;hI=0.1;xp=0.5;sC=0x4466aa;}
   if(S.weather==='cloudy'){sI*=0.5;aI*=0.8;}else if(S.weather==='rain'){sI*=0.3;aI*=0.6;}else if(S.weather==='golden'){sC=0xffaa44;xp*=1.1;}
   const wFD=S.weather==='rain'?0.009:S.weather==='cloudy'?0.005:0;
@@ -486,7 +488,7 @@ function updateDayNightCycle(delta){
   const wE=S.weather==='rain'?'\uD83C\uDF27\uFE0F':S.weather==='cloudy'?'\u2601\uFE0F':S.weather==='golden'?'\uD83C\uDF05':'';
   const tE=isNight(tod)?'\uD83C\uDF19':'\u2600\uFE0F';
   ind.textContent=tE+' '+tStr+(wE?'  '+wE:'');
-  bloomPass.strength=isNight(tod)?0.7:0.4;
+  bloomPass.strength=isNight(tod)?0.85:0.55;
   if(isNight(tod)&&!S.flashlightAutoEnabled){S.flashlightAutoEnabled=true;if(!S.flashlightOn&&S.flashlightBattery>0){S.flashlightOn=true;flashlightSpot.visible=true;flashlightSpot.intensity=3;document.getElementById('flashlight-hud').style.display='block';}}
   if(!isNight(tod))S.flashlightAutoEnabled=false;
   enemies.forEach(e=>{if(!e.alive)return;if(!e._eyeGlows){e._eyeGlows=[];e.model.traverse(c=>{if(c.isMesh&&c.geometry&&c.geometry.parameters&&c.geometry.parameters.radius===0.025)e._eyeGlows.push(c);});}
