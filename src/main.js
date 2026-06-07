@@ -7,6 +7,8 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import {
   WEAPONS,
+  CHARACTERS,
+  applyCharacter,
   calcDamageFalloff,
   HEADSHOT_MULT,
   RAPID_FIRE_MULT,
@@ -195,8 +197,12 @@ const S = {
   recoilIndex:0, recoilResetTimer:0, headshots:0,
   grenades:3, maxGrenades:3, grenadeTimer:0,
   timeOfDay:18.3, timeRate:1/300,
-  flashlightOn:false, flashlightBattery:100, flashlightAutoEnabled:false
+  flashlightOn:false, flashlightBattery:100, flashlightAutoEnabled:false,
+  // Character stat multipliers (1.0 = baseline). Set on DEPLOY via applyCharacter.
+  speedMult:1, damageMult:1, reloadMult:1, characterId:CHARACTERS[0].id
 };
+// Expose the live state object for debugging and automated smoke checks.
+window.WZ_STATE = S;
 function weapon(){ return WEAPONS[S.weaponIdx]; }
 
 /* ======= WEAPON SWITCH ANIMATION STATE ======= */
@@ -1493,8 +1499,8 @@ function shoot(){
         let found=false;
         e.model.traverse(c=>{if(c===ho)found=true;});
         if(found){
-          // Base damage with rapid fire bonus
-          let dmg=S.rapidFire?w.damage*RAPID_FIRE_MULT:w.damage;
+          // Base damage with rapid fire bonus and the character damage mult
+          let dmg=(S.rapidFire?w.damage*RAPID_FIRE_MULT:w.damage)*S.damageMult;
 
           // Damage falloff by distance
           const hitDist = camera.position.distanceTo(hp);
@@ -1610,10 +1616,11 @@ function killEnemy(e){
 function reload(){
   if(S.reloading||S.ammo===weapon().maxAmmo)return;
   S.reloading=true;
+  const reloadDur=weapon().reloadTime*S.reloadMult;
   document.getElementById('ammo').textContent='...';
   reloadAnim.active=true;
   reloadAnim.startTime=performance.now();
-  reloadAnim.duration=weapon().reloadTime;
+  reloadAnim.duration=reloadDur;
   reloadAnim.phase=-1;
   setTimeout(()=>{S.ammo=weapon().maxAmmo;S.reloading=false;reloadAnim.active=false;updateHUD();
     // Ammo flash animation on reload complete
@@ -1622,7 +1629,7 @@ function reload(){
     void ammoEl.offsetWidth;
     ammoEl.classList.add('ammo-flash');
     setTimeout(()=>ammoEl.classList.remove('ammo-flash'),200);
-  },weapon().reloadTime);
+  },reloadDur);
 }
 
 /* ======= HELPER: isInsideBuilding ======= */
@@ -2382,6 +2389,9 @@ function restart(){
     grenades:3,maxGrenades:3,grenadeTimer:0,
     timeOfDay:10,flashlightOn:false,flashlightBattery:100,flashlightAutoEnabled:false,
     startTime:performance.now()});
+  // Re-apply the chosen operative so its health/speed/damage/reload mults and
+  // weapon tint survive a restart instead of snapping back to baseline.
+  applyCharacterToState();
   reloadAnim.active=false; grenadeThrowAnim.active=false; switchAnim.active=false;
   grenades.forEach(g=>{scene.remove(g.mesh);g.mesh.geometry.dispose();g.mesh.material.dispose();}); grenades.length=0;
   grenadeTrails.forEach(t=>{scene.remove(t.mesh);t.mesh.geometry.dispose();t.mesh.material.dispose();}); grenadeTrails.length=0;
@@ -2472,15 +2482,101 @@ document.addEventListener('keyup',e=>{
 });
 setInterval(()=>{if(mouseDown&&S.started&&!S.gameOver&&!S.paused&&weapon().auto)shoot();},16);
 
-document.getElementById('startBtn').addEventListener('click',()=>{
+/* ======= CHARACTER SELECT ======= */
+// The chosen operative. Defaults to the first roster entry so nothing breaks
+// if the player somehow deploys without clicking a card.
+let selectedCharacter = CHARACTERS[0];
+
+// Paint the first-person weapon meshes with the character tint. White leaves
+// the guns at their original gunmetal look; any other tint multiplies in.
+function tintWeapons(tint){
+  const col = new THREE.Color(tint);
+  weaponModels.forEach(m=>{
+    m.traverse(c=>{
+      // Only recolour the metal body parts, leave glowing/basic accents alone.
+      if(c.isMesh && c.material && c.material.isMeshStandardMaterial){
+        if(!c.userData._baseColor) c.userData._baseColor = c.material.color.clone();
+        c.material.color.copy(c.userData._baseColor).multiply(col);
+      }
+    });
+  });
+}
+
+// Fold the selected character's multipliers into the live game state and tint
+// the weapon. Called on DEPLOY and again on restart so the pick persists.
+function applyCharacterToState(){
+  const next = applyCharacter(
+    { ...S, maxHealth: 100, health: 100 },
+    selectedCharacter,
+  );
+  S.maxHealth = next.maxHealth;
+  S.health = next.health;
+  S.speedMult = next.speedMult;
+  S.damageMult = next.damageMult;
+  S.reloadMult = next.reloadMult;
+  S.characterId = next.characterId;
+  tintWeapons(selectedCharacter.tint);
+}
+
+const charSelectEl = document.getElementById('character-select');
+const charCards = Array.from(document.querySelectorAll('.char-card'));
+
+function selectCard(card){
+  selectedCharacter =
+    CHARACTERS.find(c=>c.id===card.dataset.char) || CHARACTERS[0];
+  charCards.forEach(c=>{
+    const on = c===card;
+    c.classList.toggle('selected', on);
+    c.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+
+charCards.forEach((card,i)=>{
+  card.addEventListener('click',()=>{ selectCard(card); card.focus(); });
+  card.addEventListener('keydown',e=>{
+    if(e.key==='ArrowRight'||e.key==='ArrowDown'){
+      e.preventDefault();
+      const n=charCards[(i+1)%charCards.length]; selectCard(n); n.focus();
+    } else if(e.key==='ArrowLeft'||e.key==='ArrowUp'){
+      e.preventDefault();
+      const p=charCards[(i-1+charCards.length)%charCards.length]; selectCard(p); p.focus();
+    } else if(e.key==='Enter'){
+      e.preventDefault(); selectCard(card); deploy();
+    }
+  });
+});
+
+function openCharacterSelect(){
+  document.getElementById('menu').classList.add('hidden');
+  charSelectEl.classList.add('visible');
+  charSelectEl.setAttribute('aria-hidden','false');
+  selectCard(charCards[0]);
+  charCards[0].focus();
+}
+
+function closeCharacterSelect(){
+  charSelectEl.classList.remove('visible');
+  charSelectEl.setAttribute('aria-hidden','true');
+  document.getElementById('menu').classList.remove('hidden');
+  document.getElementById('startBtn').focus();
+}
+
+function deploy(){
+  applyCharacterToState();
   document.getElementById('blocker').style.display='none';
+  charSelectEl.classList.remove('visible');
+  charSelectEl.setAttribute('aria-hidden','true');
   S.started=true;S.startTime=performance.now();
   if(!isMobile) renderer.domElement.requestPointerLock();
   if(isMobile) document.getElementById('mobile-controls').style.display='block';
   initAudio(); playAmbient();
   initPickups();
   announceWave();updateHUD();updatePowerups();
-});
+}
+
+document.getElementById('startBtn').addEventListener('click',openCharacterSelect);
+document.getElementById('csBackBtn').addEventListener('click',closeCharacterSelect);
+document.getElementById('deployBtn').addEventListener('click',deploy);
 document.getElementById('restartBtn').addEventListener('click',restart);
 document.getElementById('shareBtn').addEventListener('click',shareScore);
 renderer.domElement.addEventListener('click',()=>{if(!isMobile&&S.started&&!S.gameOver&&!S.paused&&!document.pointerLockElement)renderer.domElement.requestPointerLock();});
@@ -2708,7 +2804,7 @@ function animate(){
     const isMoving = moveDir.length() > 0.001;
     if(isMoving) moveDir.normalize();
 
-    let moveSpeed = 0.1 * delta * 60;
+    let moveSpeed = 0.1 * delta * 60 * S.speedMult;
     const isCrouching = keys.c;
     const isSprinting = keys.shift && !isCrouching && isMoving;
     if(isSprinting) moveSpeed *= 1.6;

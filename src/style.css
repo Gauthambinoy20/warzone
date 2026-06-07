@@ -1,3 +1,23 @@
+/* NFS-style design tokens: a hot Vice-City sunset palette shared by every
+   menu surface so the start screen, character select, pause and game-over all
+   read as one identity. */
+:root {
+  --wz-magenta: #ff2e88;
+  --wz-cyan: #00e5ff;
+  --wz-orange: #ffa028;
+  --wz-ink: #07060b;
+  --wz-panel: rgba(14, 10, 20, 0.78);
+  --wz-edge: rgba(255, 46, 136, 0.55);
+  --wz-glow: 0 0 28px rgba(255, 46, 136, 0.35);
+  --wz-clip: polygon(
+    14px 0,
+    100% 0,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    0 100%,
+    0 14px
+  );
+}
 * {
   margin: 0;
   padding: 0;
@@ -1243,4 +1263,319 @@ canvas {
   #boss-announce {
     font-size: 36px;
   }
+}
+
+/* ============================================================
+   NFS-STYLE MENU RESTYLE
+   Cohesive neon identity layered on top of the base styles.
+   These rules come last so they win the cascade without us
+   having to rewrite the carefully tuned HUD above.
+   ============================================================ */
+
+/* Start screen — lean the title and button into the magenta/cyan palette. */
+#menu h1 {
+  background: linear-gradient(
+    180deg,
+    #ffffff 0%,
+    var(--wz-magenta) 55%,
+    #b5005a 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+#menu .tagline {
+  color: var(--wz-cyan);
+  text-shadow: 0 0 14px rgba(0, 229, 255, 0.5);
+}
+#menu .sep {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--wz-magenta),
+    var(--wz-cyan),
+    transparent
+  );
+  width: 160px;
+}
+#menu.hidden {
+  display: none;
+}
+
+#startBtn,
+#deployBtn,
+#csBackBtn,
+#restartBtn,
+#resumeBtn,
+#shareBtn {
+  position: relative;
+  border: 2px solid var(--wz-edge);
+  background: linear-gradient(
+    120deg,
+    rgba(255, 46, 136, 0.12),
+    rgba(0, 229, 255, 0.06)
+  );
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 5px;
+  text-transform: uppercase;
+  cursor: pointer;
+  border-radius: 0;
+  clip-path: var(--wz-clip);
+  transition:
+    box-shadow 0.25s ease,
+    letter-spacing 0.25s ease,
+    transform 0.12s ease,
+    background 0.25s ease;
+}
+#startBtn:hover,
+#deployBtn:hover,
+#csBackBtn:hover,
+#restartBtn:hover,
+#resumeBtn:hover,
+#shareBtn:hover {
+  border-color: var(--wz-magenta);
+  background: linear-gradient(
+    120deg,
+    rgba(255, 46, 136, 0.25),
+    rgba(0, 229, 255, 0.12)
+  );
+  box-shadow:
+    var(--wz-glow),
+    inset 0 0 24px rgba(255, 46, 136, 0.18);
+  letter-spacing: 8px;
+}
+#startBtn:focus-visible,
+#deployBtn:focus-visible,
+#csBackBtn:focus-visible,
+#restartBtn:focus-visible,
+#resumeBtn:focus-visible,
+#shareBtn:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px var(--wz-cyan),
+    var(--wz-glow);
+}
+#deployBtn {
+  border-color: var(--wz-cyan);
+  background: linear-gradient(
+    120deg,
+    rgba(0, 229, 255, 0.22),
+    rgba(255, 46, 136, 0.1)
+  );
+}
+
+/* ---------- CHARACTER SELECT ---------- */
+#character-select {
+  position: relative;
+  z-index: 12;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  width: min(1100px, 94vw);
+  max-height: 92vh;
+  color: #fff;
+  text-align: center;
+  padding: 8px;
+}
+#character-select.visible {
+  display: flex;
+  animation: csIn 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes csIn {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.cs-head {
+  margin-bottom: 22px;
+}
+.cs-kicker {
+  font-size: 12px;
+  letter-spacing: 9px;
+  text-transform: uppercase;
+  color: var(--wz-cyan);
+  text-shadow: 0 0 14px rgba(0, 229, 255, 0.5);
+}
+.cs-title {
+  font-size: clamp(28px, 5vw, 56px);
+  font-weight: 900;
+  letter-spacing: 8px;
+  text-transform: uppercase;
+  line-height: 1;
+  margin-top: 6px;
+  background: linear-gradient(180deg, #fff 0%, var(--wz-magenta) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.cs-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  width: 100%;
+}
+.char-card {
+  position: relative;
+  background: var(--wz-panel);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  clip-path: var(--wz-clip);
+  padding: 22px 16px 18px;
+  cursor: pointer;
+  text-align: center;
+  backdrop-filter: blur(10px);
+  transition:
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    background 0.22s ease;
+}
+.char-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  clip-path: var(--wz-clip);
+  border: 2px solid transparent;
+  pointer-events: none;
+  transition: border-color 0.22s ease;
+}
+.char-card:hover {
+  transform: translateY(-6px);
+  border-color: rgba(0, 229, 255, 0.5);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+}
+.char-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--wz-cyan);
+}
+.char-card.selected {
+  transform: translateY(-6px) scale(1.02);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 46, 136, 0.18),
+    rgba(14, 10, 20, 0.85)
+  );
+}
+.char-card.selected::after {
+  border-color: var(--wz-magenta);
+}
+.char-card.selected {
+  box-shadow:
+    var(--wz-glow),
+    0 18px 44px rgba(0, 0, 0, 0.6);
+}
+.cc-portrait {
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 40%, var(--tint), transparent 72%);
+  border: 2px solid var(--tint);
+  box-shadow: 0 0 24px color-mix(in srgb, var(--tint) 55%, transparent);
+}
+.cc-glyph {
+  font-size: 30px;
+  color: #fff;
+  text-shadow: 0 0 10px var(--tint);
+}
+.cc-name {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 4px;
+  text-transform: uppercase;
+}
+.cc-tag {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.5);
+  margin: 6px 0 14px;
+  min-height: 30px;
+}
+.cc-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+}
+.cc-stat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cc-stat-label {
+  flex: 0 0 56px;
+  font-size: 9px;
+  letter-spacing: 1.5px;
+  color: rgba(255, 255, 255, 0.4);
+  text-transform: uppercase;
+}
+.cc-bar {
+  flex: 1;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+}
+.cc-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--wz-orange), var(--wz-magenta));
+}
+.char-card.selected .cc-bar i {
+  background: linear-gradient(90deg, var(--wz-cyan), var(--wz-magenta));
+}
+.cs-foot {
+  display: flex;
+  gap: 16px;
+  margin-top: 26px;
+}
+.cs-foot button {
+  font-size: 15px;
+  padding: 14px 44px;
+}
+
+@media (max-width: 880px) {
+  .cs-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .cs-grid {
+    grid-template-columns: 1fr;
+  }
+  #character-select {
+    overflow-y: auto;
+  }
+}
+
+/* ---------- PAUSE + GAME OVER panels share the neon edge ---------- */
+#pause-menu,
+#game-over {
+  border: 1px solid var(--wz-edge);
+  clip-path: var(--wz-clip);
+  box-shadow: var(--wz-glow);
+}
+#pause-menu h1,
+#game-over h1 {
+  background: linear-gradient(180deg, #fff 0%, var(--wz-magenta) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* ---------- HUD: thin neon edge on the core panels, kept subtle ---------- */
+#score-panel,
+#weapon-panel {
+  border: 1px solid rgba(255, 46, 136, 0.28);
+  box-shadow: 0 0 18px rgba(255, 46, 136, 0.12);
+}
+#health-bar .bar-fill {
+  background: linear-gradient(90deg, var(--wz-orange), var(--wz-magenta));
 }

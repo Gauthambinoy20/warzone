@@ -33,6 +33,66 @@
 <button id="startBtn">START GAME</button>
 <div class="ver">v2.0 &mdash; Enhanced Edition</div>
 </div>
+
+<!-- Character select. Cards are hardcoded to mirror CHARACTERS in
+     src/game-logic.js (same order, name, tagline, stat mults). Keep in sync.
+     data-char carries the character id so main.js can resolve the pick. -->
+<div id="character-select" aria-hidden="true">
+<div class="cs-head">
+<div class="cs-kicker">Select Operative</div>
+<h2 class="cs-title">CHOOSE YOUR FIGHTER</h2>
+</div>
+<div class="cs-grid" role="listbox" aria-label="Operatives">
+<div class="char-card" role="option" tabindex="0" data-char="tanner" aria-selected="true">
+<div class="cc-portrait" style="--tint:#ffffff"><span class="cc-glyph">&#x2726;</span></div>
+<div class="cc-name">TANNER</div>
+<div class="cc-tag">All-rounder. No excuses.</div>
+<div class="cc-stats">
+<div class="cc-stat"><span class="cc-stat-label">HEALTH</span><span class="cc-bar"><i style="width:50%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">SPEED</span><span class="cc-bar"><i style="width:50%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">DAMAGE</span><span class="cc-bar"><i style="width:50%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">RELOAD</span><span class="cc-bar"><i style="width:50%"></i></span></div>
+</div>
+</div>
+<div class="char-card" role="option" tabindex="0" data-char="vice" aria-selected="false">
+<div class="cc-portrait" style="--tint:#ff2e88"><span class="cc-glyph">&#x2726;</span></div>
+<div class="cc-name">VICE</div>
+<div class="cc-tag">Glass cannon. Hits like a freight train.</div>
+<div class="cc-stats">
+<div class="cc-stat"><span class="cc-stat-label">HEALTH</span><span class="cc-bar"><i style="width:37%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">SPEED</span><span class="cc-bar"><i style="width:55%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">DAMAGE</span><span class="cc-bar"><i style="width:72%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">RELOAD</span><span class="cc-bar"><i style="width:50%"></i></span></div>
+</div>
+</div>
+<div class="char-card" role="option" tabindex="0" data-char="razor" aria-selected="false">
+<div class="cc-portrait" style="--tint:#00e5ff"><span class="cc-glyph">&#x2726;</span></div>
+<div class="cc-name">RAZOR</div>
+<div class="cc-tag">Fast hands, faster feet.</div>
+<div class="cc-stats">
+<div class="cc-stat"><span class="cc-stat-label">HEALTH</span><span class="cc-bar"><i style="width:45%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">SPEED</span><span class="cc-bar"><i style="width:65%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">DAMAGE</span><span class="cc-bar"><i style="width:45%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">RELOAD</span><span class="cc-bar"><i style="width:78%"></i></span></div>
+</div>
+</div>
+<div class="char-card" role="option" tabindex="0" data-char="ghost" aria-selected="false">
+<div class="cc-portrait" style="--tint:#ffa028"><span class="cc-glyph">&#x2726;</span></div>
+<div class="cc-name">GHOST</div>
+<div class="cc-tag">Slow, silent, unkillable.</div>
+<div class="cc-stats">
+<div class="cc-stat"><span class="cc-stat-label">HEALTH</span><span class="cc-bar"><i style="width:80%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">SPEED</span><span class="cc-bar"><i style="width:40%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">DAMAGE</span><span class="cc-bar"><i style="width:47%"></i></span></div>
+<div class="cc-stat"><span class="cc-stat-label">RELOAD</span><span class="cc-bar"><i style="width:43%"></i></span></div>
+</div>
+</div>
+</div>
+<div class="cs-foot">
+<button id="csBackBtn" type="button">BACK</button>
+<button id="deployBtn" type="button">DEPLOY &#x25B6;</button>
+</div>
+</div>
 </div>
 
 <div id="hud">
