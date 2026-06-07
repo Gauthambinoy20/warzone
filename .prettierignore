@@ -1,0 +1,4 @@
+# The main game module is dense, hand-tuned code moved verbatim from the
+# original single-file build. Reformatting it risks changing behavior, so it
+# is excluded from prettier (eslint still checks it for real errors).
+src/main.js
