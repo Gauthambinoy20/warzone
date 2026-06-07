@@ -3,7 +3,19 @@
   "version": "3.1.0",
   "private": true,
   "type": "module",
-  "description": "WARZONE: Last Stand — a browser FPS built with Three.js",
+  "description": "WARZONE: Last Stand — a neon Vice City wave-survival FPS in the browser, built with Three.js. Pick an operative, build a loadout, survive escalating waves, bank cash, and upgrade.",
+  "keywords": [
+    "game",
+    "fps",
+    "threejs",
+    "webgl",
+    "browser-game",
+    "survival",
+    "vite",
+    "pwa"
+  ],
+  "license": "MIT",
+  "author": "Gautham Binoy",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
