@@ -3368,6 +3368,13 @@ function onSaveChanged(save){ metaSave=save; S.cash=save.cash; }
 const router=createRouter({startRun,stopRun,applySettings,onSaveChanged});
 window.WZ_ROUTER=router;
 router.init();
+// Register the service worker only in a real build. In dev the SW would cache
+// hot-reloaded modules and fight Vite, so guard on the production flag.
+if(import.meta.env.PROD&&'serviceWorker'in navigator){
+  window.addEventListener('load',()=>{
+    navigator.serviceWorker.register(import.meta.env.BASE_URL+'sw.js').catch(()=>{});
+  });
+}
 renderer.domElement.addEventListener('click',()=>{if(!isMobile&&S.started&&!S.gameOver&&!S.paused&&!document.pointerLockElement)renderer.domElement.requestPointerLock();});
 
 /* ======= MOBILE CONTROLS ======= */

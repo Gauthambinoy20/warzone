@@ -1,0 +1,33 @@
+{
+  "name": "WARZONE: Last Stand",
+  "short_name": "WARZONE",
+  "description": "A neon Vice City wave-survival FPS in the browser. Pick an operative, build a loadout, survive escalating waves, bank cash, and upgrade.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#0a0a12",
+  "theme_color": "#ff2e88",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
