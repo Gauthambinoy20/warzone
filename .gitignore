@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.vite/
+*.local
+.env
+.DS_Store
+# private working docs — local only, never pushed
+ROADMAP.md
+docs/JOURNAL.md
