@@ -15,11 +15,26 @@ import {
   cashFromScore,
   clampSettings,
   SETTINGS_BOUNDS,
+  UPGRADES,
+  Economy,
+  serializeSave,
+  deserializeSave,
+  SAVE_STORAGE_KEY,
+  LEGACY_CASH_STORAGE_KEY,
 } from "./game-logic.js";
 
 const SETTINGS_KEY = "warzone-settings";
 const HISCORE_KEY = "warzone-highscores";
-const CASH_KEY = "warzone-cash";
+
+// Which UPGRADE ids show under each shop heading, in display order. The cards
+// already exist in index.html; we render into #shop-weapons / #shop-perks.
+const SHOP_WEAPON_IDS = [
+  "extended_mag",
+  "match_trigger",
+  "hollow_points",
+  "quick_hands",
+];
+const SHOP_PERK_IDS = ["adrenaline", "scavenger", "iron_skin", "fast_boots"];
 
 // Every routable screen maps to its overlay element id. Character select keeps
 // its legacy id and its own .visible class; the rest use .wz-active.
@@ -280,42 +295,73 @@ export function createRouter(hooks) {
   }
 
   /* ============================= SHOP ========================== */
+  // Build the Black Market from the live save: cash header, then one card per
+  // upgrade with three states driven entirely by the save (no fake owned data):
+  // OWNED (dimmed, checked), affordable (buyable), too expensive (disabled).
   function buildShop() {
-    const cash = readCash();
-    el("shop-cash").textContent = cash.toLocaleString();
-
-    const weaponTiers = [
-      { name: "Extended Mag", price: 400, desc: "+30% magazine size" },
-      { name: "Match Trigger", price: 650, desc: "+15% fire rate" },
-      { name: "Hollow Points", price: 900, desc: "+20% damage" },
-      { name: "Quick Hands", price: 550, desc: "-25% reload time" },
-    ];
-    const perks = [
-      { name: "Adrenaline", price: 700, desc: "+10 HP per kill" },
-      { name: "Scavenger", price: 500, desc: "+15% cash earned" },
-      { name: "Iron Skin", price: 1200, desc: "-15% damage taken" },
-      { name: "Fast Boots", price: 600, desc: "+8% move speed" },
-    ];
-    renderShopCards(el("shop-weapons"), weaponTiers, cash);
-    renderShopCards(el("shop-perks"), perks, cash);
+    const save = loadSave();
+    renderShopCash(save.cash);
+    renderShopCards(el("shop-weapons"), SHOP_WEAPON_IDS, save);
+    renderShopCards(el("shop-perks"), SHOP_PERK_IDS, save);
   }
 
-  function renderShopCards(container, items, cash) {
+  function renderShopCash(cash) {
+    el("shop-cash").textContent = cash.toLocaleString();
+  }
+
+  function upgradeById(id) {
+    return UPGRADES.find((u) => u.id === id);
+  }
+
+  function renderShopCards(container, ids, save) {
     container.innerHTML = "";
-    items.forEach((it) => {
-      const affordable = cash >= it.price;
+    ids.forEach((id) => {
+      const up = upgradeById(id);
+      if (!up) return;
       const card = document.createElement("div");
-      card.className = "shop-card" + (affordable ? "" : " unaffordable");
-      card.innerHTML =
-        `<div class="sc-name">${it.name}</div>` +
-        `<div class="sc-desc">${it.desc}</div>` +
-        `<button class="sc-buy" ${affordable ? "" : "disabled"}>` +
-        `&#x1F4B5; ${it.price}</button>`;
-      // TODO(PhaseB): wire real spending against S.cash + persist owned tiers.
-      card.querySelector(".sc-buy").addEventListener("click", () => {
-        // Intentionally a no-op for Phase A — the economy ships in Phase B.
-      });
+      card.dataset.upgrade = id;
       container.appendChild(card);
+      paintCard(card, up, save);
+    });
+  }
+
+  // Paint a single card to match the current save. Reused after a purchase so
+  // states (cash header, OWNED, affordability) update live without a rebuild.
+  function paintCard(card, up, save) {
+    const owned = save.owned.includes(up.id);
+    const affordable = Economy.canAfford(save, up.id);
+    card.className =
+      "shop-card" +
+      (owned ? " owned" : "") +
+      (!owned && !affordable ? " unaffordable" : "");
+    if (owned) {
+      card.innerHTML =
+        `<div class="sc-name">${up.name}</div>` +
+        `<div class="sc-desc">${up.desc}</div>` +
+        `<div class="sc-owned">&#x2713; OWNED</div>`;
+      return;
+    }
+    card.innerHTML =
+      `<div class="sc-name">${up.name}</div>` +
+      `<div class="sc-desc">${up.desc}</div>` +
+      `<button class="sc-buy" ${affordable ? "" : "disabled"}>` +
+      `&#x1F4B5; ${up.cost}</button>`;
+    if (!affordable) return;
+    card.querySelector(".sc-buy").addEventListener("click", () => {
+      const before = loadSave();
+      const after = Economy.buy(before, up.id);
+      // Guard against a stale render: only persist a real state change.
+      if (after === before || after.owned.length === before.owned.length) {
+        if (after.cash === before.cash) return;
+      }
+      saveSave(after);
+      hooks.onSaveChanged?.(after);
+      // Repaint the whole shop so every card re-evaluates affordability
+      // against the new, lower cash balance.
+      renderShopCash(after.cash);
+      document.querySelectorAll("#screen-shop [data-upgrade]").forEach((c) => {
+        paintCard(c, upgradeById(c.dataset.upgrade), after);
+      });
     });
   }
 
@@ -425,11 +471,28 @@ export function createRouter(hooks) {
       return [];
     }
   }
-  function readCash() {
+  // Read the persistent save, migrating the legacy standalone cash number if a
+  // pre-Phase-B build only left that behind. Always returns a clean shape.
+  function loadSave() {
+    let raw = null;
+    let legacy = 0;
     try {
-      return Math.max(0, parseInt(localStorage.getItem(CASH_KEY), 10) || 0);
+      raw = localStorage.getItem(SAVE_STORAGE_KEY);
+      legacy = parseInt(localStorage.getItem(LEGACY_CASH_STORAGE_KEY), 10) || 0;
     } catch {
-      return 0;
+      /* storage unavailable; deserialize handles the empty case */
+    }
+    return deserializeSave(raw, legacy);
+  }
+
+  // Persist the save and clear the now-migrated legacy cash key so the two can
+  // never drift. main.js reads the same key on the next run.
+  function saveSave(save) {
+    try {
+      localStorage.setItem(SAVE_STORAGE_KEY, serializeSave(save));
+      localStorage.removeItem(LEGACY_CASH_STORAGE_KEY);
+    } catch {
+      /* storage may be unavailable; the buy still applies this session */
     }
   }
 

@@ -23,6 +23,10 @@ import {
   normalizeLoadout,
   DEFAULT_LOADOUT,
   cashFromScore,
+  Economy,
+  deserializeSave,
+  SAVE_STORAGE_KEY,
+  LEGACY_CASH_STORAGE_KEY,
 } from "./game-logic.js";
 import { createRouter } from "./screens.js";
 
@@ -208,11 +212,39 @@ const S = {
   // Run config chosen in the menus. mode/difficulty come from mode-select;
   // loadout is [primaryIdx, secondaryIdx] and in-game weapon switch cycles only
   // these two. Defaults keep the original behaviour if a run starts unconfigured.
-  mode:'survival', difficulty:'vice', loadout:[...DEFAULT_LOADOUT], cash:0
+  mode:'survival', difficulty:'vice', loadout:[...DEFAULT_LOADOUT], cash:0,
+  // Folded meta-upgrade effects for the run. Starts at identity so an empty
+  // save changes nothing; refreshed from the persistent save at each run start.
+  upgrades: Economy.ownedEffects(null)
 };
 // Expose the live state object for debugging and automated smoke checks.
 window.WZ_STATE = S;
+
+// The persistent meta-progression save (cash + owned upgrade ids). Loaded once
+// on boot, refreshed from storage at each run start, and rewritten when cash is
+// banked at game over. Pure logic lives in game-logic.js; this owns storage.
+function loadSaveFromStorage(){
+  let raw=null, legacy=0;
+  try{
+    raw=localStorage.getItem(SAVE_STORAGE_KEY);
+    legacy=parseInt(localStorage.getItem(LEGACY_CASH_STORAGE_KEY),10)||0;
+  }catch(e){ /* storage unavailable */ }
+  return deserializeSave(raw, legacy);
+}
+function persistSave(save){
+  try{
+    localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(save));
+    localStorage.removeItem(LEGACY_CASH_STORAGE_KEY);
+  }catch(e){ /* storage may be unavailable */ }
+}
+let metaSave = loadSaveFromStorage();
+S.cash = metaSave.cash;
 function weapon(){ return WEAPONS[S.weaponIdx]; }
+// Effective magazine size for the current weapon after the Extended Mag
+// upgrade. Rounded and never below 1 so a clip always holds something. Every
+// place that fills the clip (reload, weapon switch, run start) reads this so
+// the upgrade applies uniformly.
+function magSize(){ return Math.max(1, Math.round(weapon().maxAmmo * (S.upgrades?.magazineMult || 1))); }
 
 /* ======= WEAPON SWITCH ANIMATION STATE ======= */
 const switchAnim = { active:false, startTime:0, phase:'down', weaponIdx:0 };
@@ -1422,7 +1454,7 @@ function updatePickups(delta){
     if(dist < 2){
       const pickupPos = p.group.position.clone();
       if(p.type === 'ammo'){
-        S.ammo = weapon().maxAmmo;
+        S.ammo = magSize();
         showPickupText(pickupPos, '+AMMO', '#ddaa22');
         showPickupScreenFlash('ammo');
       } else {
@@ -1510,7 +1542,9 @@ function shoot(){
   if(S.reloading||S.ammo<=0||S.gameOver||S.paused)return;
   const now=performance.now();
   const w=weapon();
-  const rate=S.rapidFire?w.fireRate*0.4:w.fireRate;
+  // Match Trigger shortens the interval between shots (mult < 1 = faster), on
+  // top of the rapid-fire powerup. fireRate is an interval, so we multiply.
+  const rate=(S.rapidFire?w.fireRate*0.4:w.fireRate)*(S.upgrades?.fireRateMult||1);
   if(now-S.lastShot<rate)return;
 
   // Recoil reset: if more than 300ms since last shot, reset recoil index
@@ -1605,7 +1639,9 @@ function shoot(){
         e.model.traverse(c=>{if(c===ho)found=true;});
         if(found){
           // Base damage with rapid fire bonus and the character damage mult
-          let dmg=(S.rapidFire?w.damage*RAPID_FIRE_MULT:w.damage)*S.damageMult;
+          // Base damage * rapid-fire bonus * character mult * Hollow Points
+          // upgrade. The upgrade composes with the character multiplier.
+          let dmg=(S.rapidFire?w.damage*RAPID_FIRE_MULT:w.damage)*S.damageMult*(S.upgrades?.damageMult||1);
 
           // Damage falloff by distance
           const hitDist = camera.position.distanceTo(hp);
@@ -1707,7 +1743,9 @@ function killEnemy(e){
   const streakBonus = S.killStreak >= 3 ? S.killStreak * 10 : 0;
   const pts=e.points + streakBonus;
   S.score+=pts;
-  S.health=Math.min(S.maxHealth, S.health+25);
+  // Base 25 HP on-kill leech, plus the Adrenaline perk's flat bonus.
+  const killHeal=25+(S.upgrades?.healPerKill||0);
+  S.health=Math.min(S.maxHealth, S.health+killHeal);
   showHeal();
   const nameMap = {boss:'BOSS',heavy:'Heavy Soldier',fast:'Scout',normal:'Soldier'};
   addKillFeed(nameMap[e.type]||'Soldier',pts,S.kills);
@@ -1719,15 +1757,17 @@ function killEnemy(e){
 }
 
 function reload(){
-  if(S.reloading||S.ammo===weapon().maxAmmo)return;
+  if(S.reloading||S.ammo===magSize())return;
   S.reloading=true;
-  const reloadDur=weapon().reloadTime*S.reloadMult;
+  // Quick Hands shortens reloads (mult < 1) and composes with the character's
+  // own reload multiplier — both scale the same base duration.
+  const reloadDur=weapon().reloadTime*S.reloadMult*(S.upgrades?.reloadMult||1);
   document.getElementById('ammo').textContent='...';
   reloadAnim.active=true;
   reloadAnim.startTime=performance.now();
   reloadAnim.duration=reloadDur;
   reloadAnim.phase=-1;
-  setTimeout(()=>{S.ammo=weapon().maxAmmo;S.reloading=false;reloadAnim.active=false;updateHUD();
+  setTimeout(()=>{S.ammo=magSize();S.reloading=false;reloadAnim.active=false;updateHUD();
     // Ammo flash animation on reload complete
     const ammoEl=document.getElementById('ammo');
     ammoEl.classList.remove('ammo-flash');
@@ -2040,7 +2080,8 @@ function updateEnemies(delta){
         const accuracyMult = waveAccuracyMult(S.wave);
         const hitChance = baseHitChance * accuracyMult;
         if(Math.random()<hitChance&&!S.shieldActive){
-          const dmg=e.type==='heavy'||e.type==='boss'?14:9;
+          // Iron Skin scales down everything that hits the player (mult < 1).
+          const dmg=(e.type==='heavy'||e.type==='boss'?14:9)*(S.upgrades?.damageTakenMult||1);
           S.health-=dmg;
           S.damageTaken+=dmg;
           resetKillStreak();
@@ -2300,7 +2341,7 @@ function switchWeapon(dir){
   S.weaponIdx=lo[(pos+dir+lo.length)%lo.length];
   weaponModels[S.weaponIdx].visible=true;
   weaponModels[S.weaponIdx].position.set(S.zoomed?0.05:0.3, S.zoomed?-0.2:-0.3, S.zoomed?-0.35:-0.5);
-  S.ammo=weapon().maxAmmo;
+  S.ammo=magSize();
   S.reloading=false;
   updateHUD();
   showWeaponSwitch();
@@ -2438,12 +2479,15 @@ function gameOver(){
   void goEl.offsetWidth; goEl.classList.add('visible');
   const nameMap={boss:'BOSS',heavy:'HEAVY SOLDIER',fast:'SCOUT',normal:'SOLDIER'};
   document.getElementById('killed-by').textContent='KILLED BY: '+(nameMap[lastKillerType]||'SOLDIER');
-  // Bank cash from this run so Phase B's shop has something to spend. The
-  // total persists across runs in localStorage.
-  const earned=cashFromScore(S.score);
-  let bank=0; try{bank=Math.max(0,parseInt(localStorage.getItem('warzone-cash'),10)||0);}catch(e){bank=0;}
-  bank+=earned; S.cash=bank;
-  try{localStorage.setItem('warzone-cash',String(bank));}catch(e){}
+  // Bank cash from this run into the persistent save. Scavenger (cashMult)
+  // boosts the payout; the running total persists across runs and is what the
+  // shop spends. We re-read storage first so a purchase made between runs (or
+  // in another tab) is never clobbered.
+  const earned=Math.floor(cashFromScore(S.score)*(S.upgrades?.cashMult||1));
+  metaSave=loadSaveFromStorage();
+  metaSave={cash:metaSave.cash+earned, owned:metaSave.owned};
+  S.cash=metaSave.cash;
+  persistSave(metaSave);
   const cashEl=document.getElementById('results-cash'); if(cashEl)cashEl.textContent=earned.toLocaleString();
   document.getElementById('final-score').textContent=S.score;
   document.getElementById('final-kills').textContent=S.kills;
@@ -2699,6 +2743,12 @@ function startRun(config){
     S.difficulty=config.difficulty||'vice';
     S.loadout=normalizeLoadout(config.loadout);
   }
+  // Pull the latest persistent save (it may have changed in the shop since the
+  // last run) and fold the owned upgrades into one effects object the run reads
+  // at each application point. Identity values when nothing is owned.
+  metaSave = loadSaveFromStorage();
+  S.cash = metaSave.cash;
+  S.upgrades = Economy.ownedEffects(metaSave);
   applyLoadoutToState();
   document.getElementById('blocker').style.display='none';
   charSelectEl.classList.remove('visible');
@@ -2717,7 +2767,7 @@ function applyLoadoutToState(){
   S.loadout=lo;
   weaponModels.forEach((m,i)=>{m.visible=i===lo[0];m.position.set(0.3,-0.3,-0.5);});
   S.weaponIdx=lo[0];
-  S.ammo=weapon().maxAmmo;
+  S.ammo=magSize();
   S.reloading=false;
 }
 
@@ -2761,7 +2811,10 @@ function applySettings(s){
   const ss=document.getElementById('sens-slider'); if(ss){ss.value=s.sensitivity;document.getElementById('sens-val').textContent=s.sensitivity.toFixed(4);}
   const vs=document.getElementById('vol-slider'); if(vs){vs.value=s.volume;document.getElementById('vol-val').textContent=Math.round(s.volume*100)+'%';}
 }
-const router=createRouter({startRun,stopRun,applySettings});
+// Keep the in-memory save mirror current when the shop spends/grants cash, so a
+// run started right after shopping sees the new balance and owned upgrades.
+function onSaveChanged(save){ metaSave=save; S.cash=save.cash; }
+const router=createRouter({startRun,stopRun,applySettings,onSaveChanged});
 window.WZ_ROUTER=router;
 router.init();
 renderer.domElement.addEventListener('click',()=>{if(!isMobile&&S.started&&!S.gameOver&&!S.paused&&!document.pointerLockElement)renderer.domElement.requestPointerLock();});
@@ -2989,7 +3042,8 @@ function animate(){
     const isMoving = moveDir.length() > 0.001;
     if(isMoving) moveDir.normalize();
 
-    let moveSpeed = 0.1 * delta * 60 * S.speedMult;
+    // Player movement: base * character speed * Fast Boots perk. All multiply.
+    let moveSpeed = 0.1 * delta * 60 * S.speedMult * (S.upgrades?.moveSpeedMult || 1);
     const isCrouching = keys.c;
     const isSprinting = keys.shift && !isCrouching && isMoving;
     if(isSprinting) moveSpeed *= 1.6;
