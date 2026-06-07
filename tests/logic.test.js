@@ -16,13 +16,16 @@ import {
 } from "../src/game-logic.js";
 
 describe("WEAPONS table", () => {
-  it("has exactly four weapons in order", () => {
-    expect(WEAPONS).toHaveLength(4);
+  it("has the full arsenal in order", () => {
+    expect(WEAPONS).toHaveLength(7);
     expect(WEAPONS.map((w) => w.name)).toEqual([
       "Assault Rifle",
       "Shotgun",
       "Sniper Rifle",
       "SMG",
+      "Pistol",
+      "Marksman DMR",
+      "Minigun",
     ]);
   });
 

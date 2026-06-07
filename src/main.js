@@ -1089,16 +1089,40 @@ function mkWeaponModel(idx){
     const scope=new THREE.Mesh(new THREE.CylinderGeometry(0.025,0.025,0.18,8),dark);scope.rotation.x=Math.PI/2;scope.position.set(0,0.07,-0.1);g.add(scope);
     const lens=new THREE.Mesh(new THREE.CircleGeometry(0.025,8),new THREE.MeshBasicMaterial({color:0x4488ff,transparent:true,opacity:0.4}));
     lens.position.set(0,0.07,-0.19);g.add(lens);
-  } else {
+  } else if(idx===3){
     g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.06,0.08,0.4),dark);_m.position.set(0,0,0);return _m;})());
     const b=new THREE.Mesh(new THREE.CylinderGeometry(0.02,0.024,0.18,8),dark);b.rotation.x=Math.PI/2;b.position.z=-0.28;g.add(b);
     g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.03,0.14,0.05),new THREE.MeshStandardMaterial({color:0x1a1a1a,metalness:0.7}));_m.position.set(0,-0.09,0);return _m;})());
     g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.1,0.04),grip);_m.position.set(0,-0.07,0.12);return _m;})());
     const stock=new THREE.Mesh(new THREE.BoxGeometry(0.04,0.06,0.12),dark);stock.position.set(0,0.01,0.25);g.add(stock);
+  } else if(idx===4){
+    // Pistol — compact slide + short barrel + grip
+    g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.07,0.22),dark);_m.position.set(0,0,0);return _m;})());
+    const b=new THREE.Mesh(new THREE.CylinderGeometry(0.015,0.018,0.1,8),dark);b.rotation.x=Math.PI/2;b.position.z=-0.16;g.add(b);
+    g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.045,0.13,0.05),grip);_m.position.set(0,-0.09,0.06);_m.rotation.x=0.2;return _m;})());
+  } else if(idx===5){
+    // Marksman DMR — long precision rifle with a scope
+    g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.055,0.08,0.7),dark);_m.position.set(0,0,0);return _m;})());
+    const b=new THREE.Mesh(new THREE.CylinderGeometry(0.016,0.02,0.34,8),dark);b.rotation.x=Math.PI/2;b.position.z=-0.5;g.add(b);
+    g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.12,0.05),grip);_m.position.set(0,-0.08,0.18);return _m;})());
+    const stock=new THREE.Mesh(new THREE.BoxGeometry(0.06,0.1,0.22),grip);stock.position.set(0,0,0.42);g.add(stock);
+    const scope=new THREE.Mesh(new THREE.CylinderGeometry(0.022,0.022,0.2,8),dark);scope.rotation.x=Math.PI/2;scope.position.set(0,0.07,-0.05);g.add(scope);
+  } else {
+    // Minigun — fat body with a rotating-barrel cluster
+    g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.12,0.12,0.45),dark);_m.position.set(0,0,0);return _m;})());
+    const cluster=new THREE.Group();
+    for(let bi=0;bi<6;bi++){
+      const bar=new THREE.Mesh(new THREE.CylinderGeometry(0.014,0.014,0.4,6),dark);
+      bar.rotation.x=Math.PI/2;
+      bar.position.set(Math.cos(bi/6*Math.PI*2)*0.04, Math.sin(bi/6*Math.PI*2)*0.04, -0.4);
+      cluster.add(bar);
+    }
+    g.add(cluster);
+    g.add((function(){const _m=new THREE.Mesh(new THREE.BoxGeometry(0.06,0.14,0.07),grip);_m.position.set(0,-0.1,0.14);return _m;})());
   }
   return g;
 }
-for(let i=0;i<4;i++){
+for(let i=0;i<WEAPONS.length;i++){
   const m=mkWeaponModel(i);
   m.visible=i===0;
   m.position.set(0.3,-0.3,-0.5);
