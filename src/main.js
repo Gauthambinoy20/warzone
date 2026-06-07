@@ -772,29 +772,95 @@ for(let i=0;i<6;i++){
 camera.add(lensFlareGroup);
 
 /* ======= BUILDINGS ======= */
-const buildingData=[
-  [-30,-30,8,15,8],[30,-25,6,20,6],[-25,30,10,12,8],[35,35,7,18,7],
-  [-40,0,5,10,12],[40,5,12,14,5],[0,-40,8,22,8],[0,40,6,16,10],
-  [-20,-15,4,8,4],[20,15,4,8,4],[-15,20,3,6,3],[15,-20,3,6,3],
-  [-45,-45,10,25,10],[45,45,10,25,10],[45,-45,8,20,8],[-45,45,8,20,8],
-];
-const bColors=[0xd4c5a9,0xc9b896,0xe8dcc8,0xddd0bb,0xccbbaa];
+// Vice City block grid: 5x5 of city blocks with roads between them, the
+// centre kept open as the spawn plaza. Each block gets 1-2 towers inset
+// from the streets. Kept in the [bx,bz,bw,bh,bd] tuple format the
+// collision, minimap and spawn code already depend on.
+const buildingData=[];
+const GRID=40, ROAD=12, SPAN=2;
+for(let gx=-SPAN; gx<=SPAN; gx++) for(let gz=-SPAN; gz<=SPAN; gz++){
+  if(gx===0&&gz===0) continue;            // open plaza at the centre
+  const cx=gx*GRID, cz=gz*GRID;
+  const towers = Math.random()<0.45 ? 2 : 1;
+  for(let k=0;k<towers;k++){
+    const bw=7+Math.random()*9, bd=7+Math.random()*9;
+    const bh=10+Math.random()*30;
+    const room=(GRID-ROAD)/2;
+    const ox=(Math.random()-0.5)*Math.max(0,(room-bw))*1.1;
+    const oz=(Math.random()-0.5)*Math.max(0,(room-bd))*1.1;
+    buildingData.push([cx+ox, cz+oz, bw, bh, bd]);
+  }
+}
+// Miami pastel art-deco bodies; neon trim colours glow through the bloom.
+const bColors=[0x7fd8d0,0xffb3c6,0xffe5b4,0xc8b6ff,0xa0e7e5,0xffc6a0,0xe8c1ff];
+const neonColors=[0xff2e88,0x00e5ff,0xffa028,0xf15bb5,0x29ffd6];
 buildingData.forEach(([bx,bz,bw,bh,bd])=>{
-  const mat=new THREE.MeshStandardMaterial({color:bColors[Math.floor(Math.random()*bColors.length)],roughness:0.8,metalness:0.05});
+  const mat=new THREE.MeshStandardMaterial({color:bColors[Math.floor(Math.random()*bColors.length)],roughness:0.6,metalness:0.1});
   const m=new THREE.Mesh(new THREE.BoxGeometry(bw,bh,bd),mat);
   m.position.set(bx,bh/2,bz); m.castShadow=true; m.receiveShadow=true; scene.add(m);
-  const roof=new THREE.Mesh(new THREE.BoxGeometry(bw+0.6,0.5,bd+0.6),new THREE.MeshStandardMaterial({color:0x8B4513,roughness:0.7}));
+  // flat art-deco cap
+  const roof=new THREE.Mesh(new THREE.BoxGeometry(bw+0.6,0.5,bd+0.6),new THREE.MeshStandardMaterial({color:0xe8dcc8,roughness:0.6}));
   roof.position.set(bx,bh+0.25,bz); roof.castShadow=true; scene.add(roof);
-  const glassMat=new THREE.MeshStandardMaterial({color:0x88ccff,roughness:0.1,metalness:0.7,transparent:true,opacity:0.5});
+  // glowing neon band near the roofline + two vertical corner strips
+  const nc=neonColors[Math.floor(Math.random()*neonColors.length)];
+  const neonMat=new THREE.MeshBasicMaterial({color:nc}); neonMat.toneMapped=false;
+  const band=new THREE.Mesh(new THREE.BoxGeometry(bw+0.15,0.35,bd+0.15),neonMat);
+  band.position.set(bx,bh-1.6,bz); scene.add(band);
+  for(const sx of [-1,1]){
+    const strip=new THREE.Mesh(new THREE.BoxGeometry(0.18,bh*0.8,0.18),neonMat);
+    strip.position.set(bx+sx*bw/2, bh*0.5, bz+bd/2); scene.add(strip);
+  }
+  // lit windows (some glowing neon, some dark glass)
+  const glassMat=new THREE.MeshStandardMaterial({color:0x223355,roughness:0.1,metalness:0.7,transparent:true,opacity:0.6});
+  const litMat=new THREE.MeshBasicMaterial({color:nc,transparent:true,opacity:0.5}); litMat.toneMapped=false;
   for(let f=0;f<Math.floor(bh/3);f++) for(let wi=0;wi<2;wi++){
-    if(Math.random()<0.3) continue;
-    const wm=new THREE.Mesh(new THREE.PlaneGeometry(1,1.3),glassMat);
+    if(Math.random()<0.25) continue;
+    const wm=new THREE.Mesh(new THREE.PlaneGeometry(1,1.3), Math.random()<0.3?litMat:glassMat);
     const side=Math.random()>0.5?1:-1;
     if(Math.random()>0.5){wm.position.set(bx+(wi-0.5)*2.5, f*3+2.5, bz+bd/2*side+0.02*side);}
     else{wm.position.set(bx+bw/2*side+0.02*side, f*3+2.5, bz+(wi-0.5)*2.5);wm.rotation.y=Math.PI/2;}
     scene.add(wm);
   }
 });
+
+// Street grid: dark asphalt strips with a dashed centre line, laid where
+// the roads run between the blocks.
+const roadMat=new THREE.MeshStandardMaterial({color:0x14141c,roughness:0.85,metalness:0.1});
+const lineMat=new THREE.MeshBasicMaterial({color:0xffd23f}); lineMat.toneMapped=false;
+const roadAt=[-60,-20,20,60], roadLen=GRID*(2*SPAN+1);
+for(const r of roadAt){
+  for(const axis of ['x','z']){
+    const road=new THREE.Mesh(new THREE.PlaneGeometry(ROAD,roadLen),roadMat);
+    road.rotation.x=-Math.PI/2;
+    if(axis==='x'){road.position.set(r,0.02,0);} else {road.rotation.z=Math.PI/2;road.position.set(0,0.02,r);}
+    road.receiveShadow=true; scene.add(road);
+    for(let d=-roadLen/2+3; d<roadLen/2; d+=6){
+      const dash=new THREE.Mesh(new THREE.PlaneGeometry(0.4,2),lineMat);
+      dash.rotation.x=-Math.PI/2;
+      if(axis==='x'){dash.position.set(r,0.03,d);} else {dash.rotation.z=Math.PI/2;dash.position.set(d,0.03,r);}
+      scene.add(dash);
+    }
+  }
+}
+
+// Palm trees lining the streets — the Vice City signature.
+function mkPalm(x,z){
+  const g=new THREE.Group();
+  const h=4+Math.random()*2.5;
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.18,0.28,h,7),new THREE.MeshStandardMaterial({color:0x8a6b4a,roughness:0.9}));
+  trunk.position.y=h/2; trunk.castShadow=true; g.add(trunk);
+  const frondMat=new THREE.MeshStandardMaterial({color:0x2f9e5a,roughness:0.8,side:THREE.DoubleSide});
+  for(let i=0;i<7;i++){
+    const fr=new THREE.Mesh(new THREE.PlaneGeometry(0.5,3.2),frondMat);
+    fr.geometry.translate(0,1.4,0);
+    fr.position.y=h; fr.rotation.y=(i/7)*Math.PI*2; fr.rotation.x=-0.5-Math.random()*0.3;
+    g.add(fr);
+  }
+  g.position.set(x,0,z); scene.add(g);
+}
+for(const r of roadAt) for(let d=-roadLen/2+8; d<roadLen/2; d+=22){
+  mkPalm(r+ROAD/2+1.5, d); mkPalm(d, r+ROAD/2+1.5);
+}
 
 for(let i=0;i<10;i++){
   const a=(i/10)*Math.PI*2+0.3;
