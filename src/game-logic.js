@@ -356,6 +356,224 @@ export function cashFromScore(score) {
   return Math.floor(score / 10);
 }
 
+/* ======= ECONOMY: UPGRADES (META PROGRESSION) ======= */
+// The permanent upgrades sold in the Black Market. Each has a stable `id`
+// (persisted in the save), the card copy shown in the shop, a `cost` in banked
+// cash, and a single typed `effect` the run folds in at one specific point.
+// This array is the single source of truth: the shop reads its prices and copy
+// straight from here so the UI can never drift from the numbers the run uses.
+//
+// effect kinds and how the run reads them:
+//   magazine   {mult}  -> multiplies a weapon's maxAmmo
+//   fireRate   {mult}  -> multiplies the fire INTERVAL (so <1 = faster)
+//   damage     {mult}  -> multiplies hit damage
+//   reload     {mult}  -> multiplies reload duration (<1 = quicker)
+//   healPerKill{add}   -> flat HP healed on each kill, on top of the base heal
+//   cashMult   {mult}  -> multiplies cash earned at game over
+//   damageTaken{mult}  -> multiplies incoming damage (<1 = tougher)
+//   moveSpeed  {mult}  -> multiplies move speed
+export const UPGRADES = [
+  {
+    id: "extended_mag",
+    name: "Extended Mag",
+    desc: "+30% magazine size",
+    cost: 400,
+    effect: { kind: "magazine", mult: 1.3 },
+  },
+  {
+    id: "match_trigger",
+    name: "Match Trigger",
+    desc: "+15% fire rate",
+    cost: 650,
+    // +15% fire rate = shots come 15% closer together, i.e. interval * 0.85.
+    effect: { kind: "fireRate", mult: 0.85 },
+  },
+  {
+    id: "hollow_points",
+    name: "Hollow Points",
+    desc: "+20% damage",
+    cost: 900,
+    effect: { kind: "damage", mult: 1.2 },
+  },
+  {
+    id: "quick_hands",
+    name: "Quick Hands",
+    desc: "-25% reload time",
+    cost: 550,
+    effect: { kind: "reload", mult: 0.75 },
+  },
+  {
+    id: "adrenaline",
+    name: "Adrenaline",
+    desc: "+12 HP per kill",
+    cost: 700,
+    effect: { kind: "healPerKill", add: 12 },
+  },
+  {
+    id: "scavenger",
+    name: "Scavenger",
+    desc: "+25% cash earned",
+    cost: 500,
+    effect: { kind: "cashMult", mult: 1.25 },
+  },
+  {
+    id: "iron_skin",
+    name: "Iron Skin",
+    desc: "-15% damage taken",
+    cost: 1200,
+    effect: { kind: "damageTaken", mult: 0.85 },
+  },
+  {
+    id: "fast_boots",
+    name: "Fast Boots",
+    desc: "+8% move speed",
+    cost: 600,
+    effect: { kind: "moveSpeed", mult: 1.08 },
+  },
+];
+
+// The full set of effect kinds the run knows how to apply. Tests assert every
+// UPGRADE uses one of these so a typo can never ship a dead upgrade.
+export const UPGRADE_KINDS = [
+  "magazine",
+  "fireRate",
+  "damage",
+  "reload",
+  "healPerKill",
+  "cashMult",
+  "damageTaken",
+  "moveSpeed",
+];
+
+const SAVE_KEY = "warzone-save";
+const LEGACY_CASH_KEY = "warzone-cash";
+
+// Look up an upgrade definition by id (null if unknown).
+function findUpgrade(id) {
+  return UPGRADES.find((u) => u.id === id) || null;
+}
+
+// Coerce any value into a clean save shape: a non-negative integer `cash` and a
+// de-duplicated `owned` list of known upgrade ids only. Defends every entry
+// point (deserialize, buy, ownedEffects) against stale or hand-edited data.
+function normalizeSave(save) {
+  const src = save && typeof save === "object" ? save : {};
+  const cashNum = Math.floor(Number(src.cash));
+  const cash = Number.isFinite(cashNum) && cashNum > 0 ? cashNum : 0;
+  const ownedSrc = Array.isArray(src.owned) ? src.owned : [];
+  const owned = [];
+  for (const id of ownedSrc) {
+    if (findUpgrade(id) && !owned.includes(id)) owned.push(id);
+  }
+  return { cash, owned };
+}
+
+// A fresh, empty save. Exposed so callers (and tests) share one definition of
+// "new game" state.
+export function emptySave() {
+  return { cash: 0, owned: [] };
+}
+
+// The Economy helpers are deliberately pure: every one takes a save and returns
+// a value, never mutating its input. main.js / screens.js own persistence.
+export const Economy = {
+  // True only when the upgrade exists, is not already owned, and is affordable.
+  canAfford(save, id) {
+    const s = normalizeSave(save);
+    const up = findUpgrade(id);
+    if (!up) return false;
+    if (s.owned.includes(id)) return false;
+    return s.cash >= up.cost;
+  },
+
+  // Returns a NEW save with the cost deducted and the id added to `owned`.
+  // Returns an equivalent normalized save unchanged when the buy is not
+  // allowed, so cash can never go negative and nothing is ever double-owned.
+  buy(save, id) {
+    const s = normalizeSave(save);
+    const up = findUpgrade(id);
+    if (!up || s.owned.includes(id) || s.cash < up.cost) return s;
+    return { cash: s.cash - up.cost, owned: [...s.owned, id] };
+  },
+
+  // Fold every owned upgrade into one flat object of multipliers/adds the run
+  // applies. Starts from identity so an empty save changes nothing, and
+  // composes (multiplies / sums) when several upgrades touch the same stat.
+  ownedEffects(save) {
+    const s = normalizeSave(save);
+    const out = {
+      magazineMult: 1,
+      fireRateMult: 1,
+      damageMult: 1,
+      reloadMult: 1,
+      healPerKill: 0,
+      cashMult: 1,
+      damageTakenMult: 1,
+      moveSpeedMult: 1,
+    };
+    for (const id of s.owned) {
+      const up = findUpgrade(id);
+      if (!up) continue;
+      const e = up.effect;
+      switch (e.kind) {
+        case "magazine":
+          out.magazineMult *= e.mult;
+          break;
+        case "fireRate":
+          out.fireRateMult *= e.mult;
+          break;
+        case "damage":
+          out.damageMult *= e.mult;
+          break;
+        case "reload":
+          out.reloadMult *= e.mult;
+          break;
+        case "healPerKill":
+          out.healPerKill += e.add;
+          break;
+        case "cashMult":
+          out.cashMult *= e.mult;
+          break;
+        case "damageTaken":
+          out.damageTakenMult *= e.mult;
+          break;
+        case "moveSpeed":
+          out.moveSpeedMult *= e.mult;
+          break;
+      }
+    }
+    return out;
+  },
+};
+
+// JSON for localStorage, always normalized so a corrupt write is impossible.
+export function serializeSave(save) {
+  return JSON.stringify(normalizeSave(save));
+}
+
+// Parse a stored save. On malformed JSON, or when an old build only left the
+// legacy `warzone-cash` number, fall back to / migrate into the new shape. Pass
+// the legacy cash in so the storage read stays in main.js (this module is pure).
+export function deserializeSave(str, legacyCash) {
+  let parsed = null;
+  try {
+    parsed = str ? JSON.parse(str) : null;
+  } catch {
+    parsed = null;
+  }
+  if (parsed && typeof parsed === "object") return normalizeSave(parsed);
+  // No usable save: migrate the old standalone cash number if one was passed.
+  const migrated = Math.floor(Number(legacyCash));
+  if (Number.isFinite(migrated) && migrated > 0) {
+    return { cash: migrated, owned: [] };
+  }
+  return emptySave();
+}
+
+// The localStorage keys, exported so the UI/game reference one constant.
+export const SAVE_STORAGE_KEY = SAVE_KEY;
+export const LEGACY_CASH_STORAGE_KEY = LEGACY_CASH_KEY;
+
 /* ======= SETTINGS ======= */
 // Bounds for the player-facing sliders, kept here so the UI, the clamp and the
 // tests all read from one source of truth.
