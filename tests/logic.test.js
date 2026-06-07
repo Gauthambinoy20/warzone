@@ -25,6 +25,8 @@ import {
   clampSettings,
   serializeSettings,
   deserializeSettings,
+  graphicsPreset,
+  placeAlongRoads,
 } from "../src/game-logic.js";
 
 describe("WEAPONS table", () => {
@@ -401,8 +403,9 @@ describe("settings clamp and persistence", () => {
     const out = clampSettings(null);
     expect(out.sensitivity).toBe(0.002);
     expect(out.volume).toBe(0.5);
-    expect(out.quality).toBe("high");
-    expect(clampSettings({ quality: "ultra" }).quality).toBe("high");
+    // Default graphics quality is Medium — a balanced preset for most machines.
+    expect(out.quality).toBe("medium");
+    expect(clampSettings({ quality: "ultra" }).quality).toBe("medium");
     expect(QUALITY_LEVELS).toContain(out.quality);
   });
 
@@ -415,6 +418,101 @@ describe("settings clamp and persistence", () => {
   it("deserialize tolerates malformed JSON", () => {
     const out = deserializeSettings("{not json");
     expect(out).toEqual(clampSettings(null));
+  });
+});
+
+describe("graphicsPreset", () => {
+  it("scales pixel ratio, shadow map, shadows and bloom by level", () => {
+    const low = graphicsPreset("low", 3);
+    const med = graphicsPreset("medium", 3);
+    const high = graphicsPreset("high", 3);
+    expect(low.pixelRatio).toBe(1.0);
+    expect(med.pixelRatio).toBe(1.25);
+    expect(high.pixelRatio).toBe(1.5);
+    expect(low.shadowMapSize).toBe(1024);
+    expect(med.shadowMapSize).toBe(2048);
+    expect(high.shadowMapSize).toBe(2048);
+    expect(low.shadows).toBe(false);
+    expect(med.shadows).toBe(true);
+    expect(high.shadows).toBe(true);
+    expect(low.bloom).toBeLessThan(med.bloom);
+    expect(med.bloom).toBeLessThan(high.bloom);
+  });
+
+  it("never exceeds the device pixel ratio", () => {
+    expect(graphicsPreset("high", 1).pixelRatio).toBe(1);
+    expect(graphicsPreset("medium", 1).pixelRatio).toBe(1);
+    expect(graphicsPreset("low", 0.75).pixelRatio).toBe(0.75);
+  });
+
+  it("falls back to medium for an unknown level", () => {
+    expect(graphicsPreset("ultra", 3)).toEqual(graphicsPreset("medium", 3));
+    expect(graphicsPreset(undefined, 3)).toEqual(graphicsPreset("medium", 3));
+  });
+
+  it("is deterministic", () => {
+    expect(graphicsPreset("high", 2)).toEqual(graphicsPreset("high", 2));
+  });
+});
+
+describe("placeAlongRoads", () => {
+  const roads = [-60, -20, 20, 60];
+
+  it("is deterministic for the same input", () => {
+    const a = placeAlongRoads({ roads, half: 100, spacing: 20 });
+    const b = placeAlongRoads({ roads, half: 100, spacing: 20 });
+    expect(a).toEqual(b);
+  });
+
+  it("places points on both axes for every road line", () => {
+    const pts = placeAlongRoads({ roads, half: 40, spacing: 40 });
+    expect(pts.some((p) => p.axis === "x")).toBe(true);
+    expect(pts.some((p) => p.axis === "z")).toBe(true);
+    // 4 roads x 2 axes x (steps from -40..40 by 40 = 3) = 24 points
+    expect(pts).toHaveLength(24);
+  });
+
+  it("offsets points to the kerb side of the road", () => {
+    const pts = placeAlongRoads({
+      roads: [20],
+      half: 0,
+      spacing: 1,
+      offset: 2,
+    });
+    // axis x at r=20 -> x = 20 + 2*sign(+) = 22; axis z -> z offset
+    const xrow = pts.find((p) => p.axis === "x");
+    expect(xrow.x).toBe(22);
+    const neg = placeAlongRoads({
+      roads: [-20],
+      half: 0,
+      spacing: 1,
+      offset: 2,
+    }).find((p) => p.axis === "x");
+    expect(neg.x).toBe(-22);
+  });
+
+  it("skips points inside the spawn-plaza radius", () => {
+    const pts = placeAlongRoads({
+      roads: [0],
+      half: 30,
+      spacing: 5,
+      skipRadius: 12,
+    });
+    for (const p of pts) {
+      expect(p.x * p.x + p.z * p.z).toBeGreaterThanOrEqual(12 * 12);
+    }
+  });
+
+  it("respects startPad as the first step offset", () => {
+    const pts = placeAlongRoads({
+      roads: [50],
+      half: 50,
+      spacing: 100,
+      startPad: 10,
+    });
+    // first step at d = -50 + 10 = -40
+    const first = pts.find((p) => p.axis === "x");
+    expect(first.z).toBe(-40);
   });
 });
 

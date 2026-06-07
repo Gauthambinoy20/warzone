@@ -593,7 +593,7 @@ export function clampSettings(s) {
   const src = s && typeof s === "object" ? s : {};
   const sens = Number(src.sensitivity);
   const vol = Number(src.volume);
-  const quality = QUALITY_LEVELS.includes(src.quality) ? src.quality : "high";
+  const quality = QUALITY_LEVELS.includes(src.quality) ? src.quality : "medium";
   return {
     sensitivity: clamp(
       isFinite(sens) ? sens : 0.002,
@@ -607,6 +607,61 @@ export function clampSettings(s) {
     ),
     quality,
   };
+}
+
+// Map a graphics-quality level to the concrete render knobs main.js applies:
+// device pixel ratio cap, shadow-map resolution, whether shadows render at all,
+// and the bloom strength. Unknown levels fall back to "medium". The pixel ratio
+// is capped against the device so a Retina screen never pays for more than the
+// preset allows.
+export function graphicsPreset(quality, devicePixelRatio = 1) {
+  const presets = {
+    low: { pixelRatio: 1.0, shadowMapSize: 1024, shadows: false, bloom: 0.3 },
+    medium: {
+      pixelRatio: 1.25,
+      shadowMapSize: 2048,
+      shadows: true,
+      bloom: 0.45,
+    },
+    high: { pixelRatio: 1.5, shadowMapSize: 2048, shadows: true, bloom: 0.6 },
+  };
+  const p = presets[quality] || presets.medium;
+  return {
+    pixelRatio: Math.min(p.pixelRatio, devicePixelRatio),
+    shadowMapSize: p.shadowMapSize,
+    shadows: p.shadows,
+    bloom: p.bloom,
+  };
+}
+
+// Deterministic placement of decoration along the road grid (street lights,
+// parked cars). For each road line at coordinate `r` on each axis, walk from
+// -half to +half in `spacing` steps and drop a point offset `offset` to the
+// side of the road. Points within `skipRadius` of the origin (the spawn plaza)
+// are dropped so nothing clutters the player's start. Pure + deterministic so
+// it can be unit-tested; main.js turns the points into InstancedMeshes.
+export function placeAlongRoads({
+  roads,
+  half,
+  spacing,
+  offset = 0,
+  skipRadius = 0,
+  startPad = 0,
+}) {
+  const pts = [];
+  for (const r of roads) {
+    for (const axis of ["x", "z"]) {
+      for (let d = -half + startPad; d <= half; d += spacing) {
+        // side roads get the offset; place on both kerbs by sign of r side.
+        const sign = r >= 0 ? 1 : -1;
+        const x = axis === "x" ? r + offset * sign : d;
+        const z = axis === "x" ? d : r + offset * sign;
+        if (skipRadius > 0 && x * x + z * z < skipRadius * skipRadius) continue;
+        pts.push({ x, z, axis });
+      }
+    }
+  }
+  return pts;
 }
 
 // Round-trippable JSON for the settings, always normalised on the way out.
