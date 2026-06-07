@@ -27,6 +27,18 @@ import {
   deserializeSettings,
   graphicsPreset,
   placeAlongRoads,
+  isBossWave,
+  bossHealth,
+  BOSS_SPECIAL,
+  ENEMY_UNLOCK_WAVE,
+  isEnemyUnlocked,
+  unlockedEnemyTypes,
+  ENEMY_PAYOUT,
+  enemyPayout,
+  EXPLODER,
+  radialDamage,
+  streakTier,
+  streakTone,
 } from "../src/game-logic.js";
 
 describe("WEAPONS table", () => {
@@ -513,6 +525,196 @@ describe("placeAlongRoads", () => {
     // first step at d = -50 + 10 = -40
     const first = pts.find((p) => p.axis === "x");
     expect(first.z).toBe(-40);
+  });
+});
+
+describe("boss waves", () => {
+  it("flags every 5th wave as a boss wave", () => {
+    expect(isBossWave(5)).toBe(true);
+    expect(isBossWave(10)).toBe(true);
+    expect(isBossWave(25)).toBe(true);
+  });
+
+  it("never flags wave 0 or non-multiples of 5", () => {
+    expect(isBossWave(0)).toBe(false);
+    expect(isBossWave(1)).toBe(false);
+    expect(isBossWave(4)).toBe(false);
+    expect(isBossWave(6)).toBe(false);
+    expect(isBossWave(9)).toBe(false);
+  });
+
+  it("rejects non-integer / garbage waves", () => {
+    expect(isBossWave(2.5)).toBe(false);
+    expect(isBossWave(NaN)).toBe(false);
+    expect(isBossWave(undefined)).toBe(false);
+    expect(isBossWave("5")).toBe(false);
+  });
+
+  it("every boss wave from 5..200 lands on a multiple of 5", () => {
+    for (let w = 1; w <= 200; w++) {
+      expect(isBossWave(w)).toBe(w % 5 === 0);
+    }
+  });
+});
+
+describe("bossHealth", () => {
+  it("scales up with each boss tier", () => {
+    expect(bossHealth(5)).toBe(860); // boss 1: 600 + 1*260
+    expect(bossHealth(10)).toBe(1120); // boss 2: 600 + 2*260
+    expect(bossHealth(15)).toBe(1380);
+  });
+
+  it("is strictly increasing across boss tiers", () => {
+    let prev = 0;
+    for (let w = 5; w <= 100; w += 5) {
+      const hp = bossHealth(w);
+      expect(hp).toBeGreaterThan(prev);
+      prev = hp;
+    }
+  });
+
+  it("folds in the difficulty scalar", () => {
+    expect(bossHealth(5, 1.3)).toBe(Math.round(860 * 1.3));
+    expect(bossHealth(5, 0.8)).toBe(Math.round(860 * 0.8));
+  });
+
+  it("is always a positive integer, even on garbage difficulty", () => {
+    expect(bossHealth(5, 0)).toBeGreaterThan(0);
+    expect(bossHealth(5, -1)).toBeGreaterThan(0);
+    expect(Number.isInteger(bossHealth(5))).toBe(true);
+    expect(Number.isInteger(bossHealth(5, 1.3))).toBe(true);
+  });
+
+  it("never returns far more HP than the curve at extreme waves (bounded, linear)", () => {
+    // Linear, not exponential: boss 40 (wave 200) stays in a sane range.
+    expect(bossHealth(200)).toBe(600 + 40 * 260);
+  });
+});
+
+describe("BOSS_SPECIAL telegraph constants", () => {
+  it("has a readable windup shorter than its cooldown", () => {
+    expect(BOSS_SPECIAL.windup).toBeGreaterThan(0);
+    expect(BOSS_SPECIAL.windup).toBeLessThan(BOSS_SPECIAL.cooldown);
+    expect(BOSS_SPECIAL.slamRadius).toBeGreaterThan(0);
+    expect(BOSS_SPECIAL.slamDamage).toBeGreaterThan(0);
+  });
+});
+
+describe("enemy unlock gating", () => {
+  it("keeps the original fast(>=2)/heavy(>=3) schedule", () => {
+    expect(ENEMY_UNLOCK_WAVE.fast).toBe(2);
+    expect(ENEMY_UNLOCK_WAVE.heavy).toBe(3);
+    expect(ENEMY_UNLOCK_WAVE.normal).toBe(1);
+  });
+
+  it("gates the new roster behind progressively later waves", () => {
+    expect(isEnemyUnlocked("ranged", 2)).toBe(false);
+    expect(isEnemyUnlocked("ranged", 3)).toBe(true);
+    expect(isEnemyUnlocked("swarm", 3)).toBe(false);
+    expect(isEnemyUnlocked("swarm", 4)).toBe(true);
+    expect(isEnemyUnlocked("shielded", 5)).toBe(false);
+    expect(isEnemyUnlocked("shielded", 6)).toBe(true);
+    expect(isEnemyUnlocked("exploder", 6)).toBe(false);
+    expect(isEnemyUnlocked("exploder", 7)).toBe(true);
+  });
+
+  it("an unknown type is never unlocked", () => {
+    expect(isEnemyUnlocked("dragon", 99)).toBe(false);
+  });
+
+  it("unlockedEnemyTypes grows as the run deepens and never lists the boss", () => {
+    expect(unlockedEnemyTypes(1)).toEqual(["normal"]);
+    expect(unlockedEnemyTypes(3).sort()).toEqual(
+      ["fast", "heavy", "normal", "ranged"].sort(),
+    );
+    const late = unlockedEnemyTypes(10);
+    expect(late).toContain("exploder");
+    expect(late).toContain("shielded");
+    expect(late).not.toContain("boss");
+  });
+});
+
+describe("enemy payouts", () => {
+  it("bosses pay the most score and cash", () => {
+    const boss = enemyPayout("boss");
+    for (const t of Object.keys(ENEMY_PAYOUT)) {
+      if (t === "boss") continue;
+      expect(boss.score).toBeGreaterThan(ENEMY_PAYOUT[t].score);
+      expect(boss.cash).toBeGreaterThan(ENEMY_PAYOUT[t].cash);
+    }
+  });
+
+  it("every payout is a positive score and cash pair", () => {
+    for (const t of Object.keys(ENEMY_PAYOUT)) {
+      expect(ENEMY_PAYOUT[t].score).toBeGreaterThan(0);
+      expect(ENEMY_PAYOUT[t].cash).toBeGreaterThan(0);
+    }
+  });
+
+  it("falls back to the grunt payout for an unknown type", () => {
+    expect(enemyPayout("dragon")).toEqual(ENEMY_PAYOUT.normal);
+  });
+});
+
+describe("radialDamage", () => {
+  it("does full damage at the centre", () => {
+    expect(radialDamage(40, 0, 6)).toBe(40);
+  });
+
+  it("falls off linearly to zero at the edge", () => {
+    expect(radialDamage(40, 3, 6)).toBeCloseTo(20);
+    expect(radialDamage(40, 6, 6)).toBe(0);
+  });
+
+  it("is zero beyond the radius and never negative", () => {
+    expect(radialDamage(40, 10, 6)).toBe(0);
+    for (let d = 0; d <= 12; d += 0.5) {
+      expect(radialDamage(40, d, 6)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("returns zero for a non-positive radius", () => {
+    expect(radialDamage(40, 0, 0)).toBe(0);
+    expect(radialDamage(40, 1, -2)).toBe(0);
+  });
+
+  it("exploder tuning is sane (radius/damage/fuse positive, trigger inside radius)", () => {
+    expect(EXPLODER.radius).toBeGreaterThan(0);
+    expect(EXPLODER.damage).toBeGreaterThan(0);
+    expect(EXPLODER.fuse).toBeGreaterThan(0);
+    expect(EXPLODER.triggerDist).toBeLessThan(EXPLODER.radius);
+  });
+});
+
+describe("streak tiers and tone", () => {
+  it("names the escalation ladder at each threshold", () => {
+    expect(streakTier(2)).toBe("DOUBLE KILL");
+    expect(streakTier(3)).toBe("TRIPLE KILL");
+    expect(streakTier(5)).toBe("RAMPAGE");
+    expect(streakTier(7)).toBe("DOMINATING");
+    expect(streakTier(10)).toBe("UNSTOPPABLE");
+    expect(streakTier(15)).toBe("GODLIKE");
+  });
+
+  it("returns null between tiers so the announcer only fires on a crossing", () => {
+    expect(streakTier(1)).toBe(null);
+    expect(streakTier(4)).toBe(null);
+    expect(streakTier(6)).toBe(null);
+    expect(streakTier(99)).toBe(null);
+  });
+
+  it("the announcer tone rises with each tier and is bounded", () => {
+    const f2 = streakTone(2);
+    const f5 = streakTone(5);
+    const f15 = streakTone(15);
+    expect(f5).toBeGreaterThan(f2);
+    expect(f15).toBeGreaterThan(f5);
+    expect(f15).toBeLessThanOrEqual(1200);
+  });
+
+  it("returns no tone for a non-tier count", () => {
+    expect(streakTone(1)).toBe(null);
+    expect(streakTone(4)).toBe(null);
   });
 });
 

@@ -272,6 +272,131 @@ export function waveAccuracyMult(wave) {
   return Math.min(1 + wave * 0.03, 2.0);
 }
 
+/* ======= BOSSES & ENEMY VARIETY (PHASE D) ======= */
+// Every 5th wave is a boss wave: one big, telegraphed enemy instead of the
+// usual swarm tail. Wave 0 is never a boss wave so a fresh run starts normally.
+export function isBossWave(wave) {
+  return Number.isInteger(wave) && wave > 0 && wave % 5 === 0;
+}
+
+// Boss HP curve. Bosses are the run's spike fights, so HP climbs with the boss
+// number (wave/5) on top of the difficulty scalar. The curve is intentionally
+// steep-but-bounded: linear growth, no exponential blowups that would make a
+// late boss an unkillable bullet sponge. Returns a rounded, positive integer.
+export function bossHealth(wave, diff = 1) {
+  const bossNum = Math.max(1, Math.floor(wave / 5));
+  // 600 base, +260 per boss tier. Boss 1 (wave 5) = 860, boss 2 (wave 10) = 1120.
+  const raw = (600 + bossNum * 260) * (diff > 0 ? diff : 1);
+  return Math.max(1, Math.round(raw));
+}
+
+// The boss's telegraphed special attack timing, in seconds. windup is the
+// readable tell (colour flash / scale pulse) before the hit lands; cooldown is
+// the gap between specials. Kept here so the tell can never silently drift out
+// of sync with the damage application in main.js.
+export const BOSS_SPECIAL = {
+  windup: 1.2,
+  cooldown: 6,
+  slamRadius: 9,
+  slamDamage: 34,
+};
+
+// Per-type unlock gating by wave. Mirrors the original fast(>=2)/heavy(>=3)
+// pattern and extends it with the Phase D roster so new threats arrive in a
+// readable order rather than all at once. Pure so the spawn picker and tests
+// share one schedule.
+export const ENEMY_UNLOCK_WAVE = {
+  normal: 1,
+  fast: 2,
+  heavy: 3,
+  ranged: 3,
+  swarm: 4,
+  shielded: 6,
+  exploder: 7,
+  boss: 5,
+};
+
+// True when a given enemy type is allowed to spawn on the given wave.
+export function isEnemyUnlocked(type, wave) {
+  const min = ENEMY_UNLOCK_WAVE[type];
+  if (min === undefined) return false;
+  return wave >= min;
+}
+
+// The set of regular (non-boss) types eligible on a wave, in roster order.
+// Used by the spawn picker so it never rolls a type the wave hasn't unlocked.
+export function unlockedEnemyTypes(wave) {
+  return Object.keys(ENEMY_UNLOCK_WAVE).filter(
+    (t) => t !== "boss" && isEnemyUnlocked(t, wave),
+  );
+}
+
+// Score + cash payout per enemy type. Cash is what the meta-loop banks; score
+// drives streaks and the leaderboard. Bosses pay out big to reward the fight.
+// One source of truth so the HUD, the kill handler and the economy agree.
+export const ENEMY_PAYOUT = {
+  normal: { score: 100, cash: 10 },
+  fast: { score: 75, cash: 8 },
+  heavy: { score: 150, cash: 16 },
+  ranged: { score: 120, cash: 13 },
+  shielded: { score: 170, cash: 18 },
+  exploder: { score: 90, cash: 12 },
+  swarm: { score: 40, cash: 4 },
+  boss: { score: 2000, cash: 250 },
+};
+
+// Resolve a type's payout, falling back to the normal grunt so an unknown type
+// can never crash the kill path or pay nothing.
+export function enemyPayout(type) {
+  return ENEMY_PAYOUT[type] || ENEMY_PAYOUT.normal;
+}
+
+// Exploder tuning: how close the detonation hurts the player and for how much,
+// plus the fuse length once it commits to the rush. Pure so the telegraph and
+// the damage radius read the same numbers.
+export const EXPLODER = {
+  radius: 6,
+  damage: 45,
+  fuse: 0.9,
+  triggerDist: 4.5,
+};
+
+// Falloff for a radial blast (exploder, boss slam): full damage at the centre,
+// linearly down to zero at the edge of the radius, zero beyond. Never negative.
+export function radialDamage(baseDmg, dist, radius) {
+  if (radius <= 0) return 0;
+  if (dist >= radius) return 0;
+  if (dist <= 0) return baseDmg;
+  return baseDmg * (1 - dist / radius);
+}
+
+// Kill-streak announcer tiers. Returns the headline for a given streak count, or
+// null when the count doesn't cross a tier (so main.js only announces on the
+// exact threshold). Thresholds escalate the existing 3/5/10 announcer into a
+// full ladder topping out at GODLIKE.
+export function streakTier(n) {
+  const tiers = {
+    2: "DOUBLE KILL",
+    3: "TRIPLE KILL",
+    5: "RAMPAGE",
+    7: "DOMINATING",
+    10: "UNSTOPPABLE",
+    15: "GODLIKE",
+  };
+  return tiers[n] || null;
+}
+
+// Rising announcer tone: each tier crossed plays a higher note so the audio
+// escalates with the streak. Maps a streak count to a frequency in Hz, clamped
+// so it never shrieks. Returns null when the count isn't a tier (no sound).
+export function streakTone(n) {
+  if (!streakTier(n)) return null;
+  // Step up ~80Hz per named tier from a 440Hz base, capped at 1200Hz.
+  const order = [2, 3, 5, 7, 10, 15];
+  const idx = order.indexOf(n);
+  return Math.min(1200, 440 + idx * 130);
+}
+
 /* ======= ECONOMY ======= */
 // Score cost to unlock each powerup slot (keys 1-4).
 export const POWERUP_COSTS = {
