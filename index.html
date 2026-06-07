@@ -9,37 +9,69 @@
 <div id="blocker">
 <div id="blocker-bg"></div>
 <canvas id="blocker-canvas"></canvas>
-<div id="menu">
+
+<!-- ============================================================
+     SCREEN LAYER. Every menu/screen lives inside #blocker so the
+     intro particle canvas backs all of them. The router in
+     src/screens.js shows exactly one .wz-screen at a time. The
+     legacy #menu / #startBtn / #character-select ids are kept so
+     the existing game wiring keeps working.
+     ============================================================ -->
+
+<!-- 1. BOOT / LOADING -->
+<div id="screen-boot" class="wz-screen" aria-hidden="true">
+<div class="boot-wrap">
 <div class="tagline">A Tactical Survival Experience</div>
-<h1>WARZONE</h1>
-<h2>Last Stand</h2>
-<div class="sep"></div>
-<div class="instructions">
-<p><span class="key">WASD</span> Move</p>
-<p><span class="key">Mouse</span> Aim 360&deg;</p>
-<p><span class="key">Click</span> Shoot</p>
-<p><span class="key">Right</span> Zoom / ADS</p>
-<p><span class="key">Scroll</span> Switch weapon</p>
-<p><span class="key">R</span> Reload</p>
-<p><span class="key">Shift</span> Sprint</p>
-<p><span class="key">Space</span> Jump</p>
-<p><span class="key">C</span> Crouch</p>
-<p><span class="key">G</span> Grenade</p>
-<p><span class="key">F</span> Flashlight</p>
-<p><span class="key">Esc</span> Pause</p>
-<p><span class="key">1-4</span> Powerups</p>
-<p style="color:rgba(68,255,68,0.6)">+25 HP per kill</p>
+<h1 class="wz-logo">WARZONE</h1>
+<h2 class="wz-sub">Last Stand</h2>
+<div class="boot-bar"><i id="boot-bar-fill"></i></div>
+<div class="boot-status" id="boot-status">INITIALISING</div>
 </div>
-<button id="startBtn">START GAME</button>
-<div class="ver">v2.0 &mdash; Enhanced Edition</div>
 </div>
 
-<!-- Character select. Cards are hardcoded to mirror CHARACTERS in
+<!-- 2. MAIN MENU (hub) -->
+<div id="screen-mainmenu" class="wz-screen" aria-hidden="true">
+<div class="mm-wrap">
+<div class="mm-brand">
+<div class="tagline">A Tactical Survival Experience</div>
+<h1 class="wz-logo">WARZONE</h1>
+<h2 class="wz-sub">Last Stand</h2>
+</div>
+<nav class="mm-nav" role="menu" aria-label="Main menu">
+<button class="mm-item" role="menuitem" data-nav="play">PLAY</button>
+<button class="mm-item" role="menuitem" data-nav="garage">GARAGE</button>
+<button class="mm-item" role="menuitem" data-nav="shop">SHOP</button>
+<button class="mm-item" role="menuitem" data-nav="leaderboard">LEADERBOARD</button>
+<button class="mm-item" role="menuitem" data-nav="settings">SETTINGS</button>
+<button class="mm-item" role="menuitem" data-nav="howto">HOW TO PLAY</button>
+<button class="mm-item" role="menuitem" data-nav="achievements">ACHIEVEMENTS</button>
+</nav>
+<div class="ver">v3.1 &mdash; Enhanced Edition</div>
+</div>
+</div>
+
+<!-- 3. MODE SELECT -->
+<div id="screen-mode" class="wz-screen" aria-hidden="true">
+<div class="page-wrap">
+<div class="page-head"><div class="cs-kicker">Step 1 of 3</div><h2 class="cs-title">SELECT MODE</h2></div>
+<div class="mode-grid" id="mode-grid"></div>
+<div class="diff-row">
+<span class="diff-label">DIFFICULTY</span>
+<div class="diff-toggle" id="diff-toggle" role="radiogroup" aria-label="Difficulty"></div>
+</div>
+<div class="page-foot">
+<button class="wz-btn" data-act="back">BACK</button>
+<button class="wz-btn primary" id="mode-next" data-act="next">CONTINUE &#x25B6;</button>
+</div>
+</div>
+</div>
+
+<!-- 4. CHARACTER SELECT. Cards are hardcoded to mirror CHARACTERS in
      src/game-logic.js (same order, name, tagline, stat mults). Keep in sync.
      data-char carries the character id so main.js can resolve the pick. -->
-<div id="character-select" aria-hidden="true">
+<div id="character-select" class="wz-screen" aria-hidden="true">
 <div class="cs-head">
-<div class="cs-kicker">Select Operative</div>
+<div class="cs-kicker">Step 2 of 3</div>
 <h2 class="cs-title">CHOOSE YOUR FIGHTER</h2>
 </div>
 <div class="cs-grid" role="listbox" aria-label="Operatives">
@@ -93,6 +125,151 @@
 <button id="deployBtn" type="button">DEPLOY &#x25B6;</button>
 </div>
 </div>
+
+<!-- 5. LOADOUT / GARAGE -->
+<div id="screen-loadout" class="wz-screen" aria-hidden="true">
+<div class="page-wrap loadout-wrap">
+<div class="page-head"><div class="cs-kicker" id="loadout-kicker">Step 3 of 3</div><h2 class="cs-title">GARAGE</h2></div>
+<div class="loadout-slots">
+<div class="slot-pill" data-slot="primary"><span class="slot-key">PRIMARY</span><span class="slot-name" id="slot-primary-name">&mdash;</span></div>
+<div class="slot-pill" data-slot="secondary"><span class="slot-key">SECONDARY</span><span class="slot-name" id="slot-secondary-name">&mdash;</span></div>
+</div>
+<div class="weapon-grid" id="weapon-grid" role="listbox" aria-label="Weapons"></div>
+<div class="page-foot">
+<button class="wz-btn" data-act="back">BACK</button>
+<button class="wz-btn primary" id="loadout-deploy" data-act="deploy">DEPLOY &#x25B6;</button>
+</div>
+</div>
+</div>
+
+<!-- 6. SHOP / UPGRADES (Phase B economy is a stub) -->
+<div id="screen-shop" class="wz-screen" aria-hidden="true">
+<div class="page-wrap">
+<div class="page-head">
+<div class="cs-kicker">Black Market</div><h2 class="cs-title">SHOP</h2>
+<div class="cash-badge">&#x1F4B5; <span id="shop-cash">0</span></div>
+</div>
+<div class="shop-section-label">WEAPON TIERS</div>
+<div class="shop-grid" id="shop-weapons"></div>
+<div class="shop-section-label">PERKS</div>
+<div class="shop-grid" id="shop-perks"></div>
+<div class="page-foot">
+<button class="wz-btn" data-act="back">BACK</button>
+</div>
+</div>
+</div>
+
+<!-- 7. SETTINGS -->
+<div id="screen-settings" class="wz-screen" aria-hidden="true">
+<div class="page-wrap">
+<div class="page-head"><div class="cs-kicker">Configure</div><h2 class="cs-title">SETTINGS</h2></div>
+<div class="settings-form">
+<div class="set-row">
+<label for="set-sens">Mouse Sensitivity</label>
+<input type="range" id="set-sens" min="0.001" max="0.005" step="0.0001">
+<span class="set-val" id="set-sens-val">0.0020</span>
+</div>
+<div class="set-row">
+<label for="set-vol">Master Volume</label>
+<input type="range" id="set-vol" min="0" max="1" step="0.05">
+<span class="set-val" id="set-vol-val">50%</span>
+</div>
+<div class="set-row">
+<label for="set-quality">Graphics Quality</label>
+<select id="set-quality">
+<option value="low">Low</option>
+<option value="medium">Medium</option>
+<option value="high">High</option>
+</select>
+<span class="set-val"></span>
+</div>
+</div>
+<div class="controls-reminder">
+<h3>CONTROLS</h3>
+<div class="cr-grid">
+<p><span class="key">WASD</span> Move</p>
+<p><span class="key">Mouse</span> Aim 360&deg;</p>
+<p><span class="key">Click</span> Shoot</p>
+<p><span class="key">Right</span> Zoom / ADS</p>
+<p><span class="key">Scroll</span> Switch weapon</p>
+<p><span class="key">R</span> Reload</p>
+<p><span class="key">Shift</span> Sprint</p>
+<p><span class="key">Space</span> Jump</p>
+<p><span class="key">C</span> Crouch</p>
+<p><span class="key">G</span> Grenade</p>
+<p><span class="key">F</span> Flashlight</p>
+<p><span class="key">Esc</span> Pause</p>
+</div>
+</div>
+<div class="page-foot">
+<button class="wz-btn primary" data-act="back">DONE</button>
+</div>
+</div>
+</div>
+
+<!-- 8. LEADERBOARD -->
+<div id="screen-leaderboard" class="wz-screen" aria-hidden="true">
+<div class="page-wrap">
+<div class="page-head"><div class="cs-kicker">Local Records</div><h2 class="cs-title">LEADERBOARD</h2></div>
+<div id="lb-body"></div>
+<div class="page-foot">
+<button class="wz-btn primary" data-act="back">BACK</button>
+</div>
+</div>
+</div>
+
+<!-- 9. HOW TO PLAY -->
+<div id="screen-howto" class="wz-screen" aria-hidden="true">
+<div class="page-wrap">
+<div class="page-head"><div class="cs-kicker">Briefing</div><h2 class="cs-title">HOW TO PLAY</h2></div>
+<div class="howto-cols">
+<div class="howto-card">
+<h3>CONTROLS</h3>
+<div class="cr-grid">
+<p><span class="key">WASD</span> Move</p>
+<p><span class="key">Mouse</span> Aim 360&deg;</p>
+<p><span class="key">Click</span> Shoot</p>
+<p><span class="key">Right</span> Zoom / ADS</p>
+<p><span class="key">Scroll</span> Switch weapon</p>
+<p><span class="key">R</span> Reload</p>
+<p><span class="key">Shift</span> Sprint</p>
+<p><span class="key">Space</span> Jump</p>
+<p><span class="key">C</span> Crouch</p>
+<p><span class="key">G</span> Grenade</p>
+<p><span class="key">F</span> Flashlight</p>
+<p><span class="key">1-4</span> Powerups</p>
+</div>
+</div>
+<div class="howto-card">
+<h3>TIPS</h3>
+<ul class="tip-list">
+<li>Every kill heals you for <b>+25 HP</b> &mdash; stay aggressive to stay alive.</li>
+<li>Headshots deal <b>2.5&times;</b> damage. Aim high.</li>
+<li>Weapons fall off with range &mdash; close the gap or pick a long-range loadout.</li>
+<li>A <b>boss</b> arrives every 5th wave with two heavy guards. Save your grenades.</li>
+<li>Unlock powerups (1&ndash;4) with score once you can afford the slot.</li>
+<li>Pick an operative that fits your style: tank, glass cannon, or speed.</li>
+</ul>
+</div>
+</div>
+<div class="page-foot">
+<button class="wz-btn primary" data-act="back">BACK</button>
+</div>
+</div>
+</div>
+
+<!-- 10. ACHIEVEMENTS (real unlocks are Phase D) -->
+<div id="screen-achievements" class="wz-screen" aria-hidden="true">
+<div class="page-wrap">
+<div class="page-head"><div class="cs-kicker">Honors</div><h2 class="cs-title">ACHIEVEMENTS</h2></div>
+<div class="ach-note">Tracking arrives in a later update. Targets shown below.</div>
+<div class="ach-grid" id="ach-grid"></div>
+<div class="page-foot">
+<button class="wz-btn primary" data-act="back">BACK</button>
+</div>
+</div>
+</div>
+
 </div>
 
 <div id="hud">
@@ -149,16 +326,26 @@
 <span class="slider-val" id="vol-val">50%</span>
 </div>
 <button id="resumeBtn">RESUME</button>
+<button id="pauseQuitBtn" type="button">QUIT TO MENU</button>
 </div>
 </div>
 
 <div id="game-over">
-<h1>MISSION FAILED</h1>
-<div id="killed-by" style="color:#ff6666;font-size:16px;letter-spacing:2px;margin-bottom:8px;text-transform:uppercase"></div>
-<div class="final-stats">Score: <span id="final-score">0</span> | Kills: <span id="final-kills">0</span> | Wave: <span id="final-wave">1</span></div>
+<div class="results-inner">
+<div class="results-kicker" id="results-kicker">RUN COMPLETE</div>
+<h1>ELIMINATED</h1>
+<div id="killed-by"></div>
+<div class="results-score"><span class="rs-label">SCORE</span><span class="rs-num" id="final-score">0</span></div>
+<div class="results-cash">&#x1F4B5; <span id="results-cash">0</span> banked</div>
+<div class="final-stats">Kills: <span id="final-kills">0</span> | Wave: <span id="final-wave">1</span></div>
 <div class="stats-detail" id="stats-detail"></div>
 <div id="highscore-container"></div>
-<div class="btn-row"><button id="restartBtn">PLAY AGAIN</button><button id="shareBtn">SHARE SCORE</button></div>
+<div class="btn-row">
+<button id="restartBtn">PLAY AGAIN</button>
+<button id="resultsMenuBtn" type="button">MENU</button>
+<button id="shareBtn">SHARE SCORE</button>
+</div>
+</div>
 </div>
 
 <!-- Mobile Controls -->

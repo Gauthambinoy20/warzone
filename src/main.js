@@ -19,7 +19,12 @@ import {
   isNight,
   getDarkness,
   pnoise,
+  difficultyMult,
+  normalizeLoadout,
+  DEFAULT_LOADOUT,
+  cashFromScore,
 } from "./game-logic.js";
+import { createRouter } from "./screens.js";
 
 /* ======= MOBILE DETECTION ======= */
 const isMobile = 'ontouchstart' in window;
@@ -199,7 +204,11 @@ const S = {
   timeOfDay:18.3, timeRate:1/300,
   flashlightOn:false, flashlightBattery:100, flashlightAutoEnabled:false,
   // Character stat multipliers (1.0 = baseline). Set on DEPLOY via applyCharacter.
-  speedMult:1, damageMult:1, reloadMult:1, characterId:CHARACTERS[0].id
+  speedMult:1, damageMult:1, reloadMult:1, characterId:CHARACTERS[0].id,
+  // Run config chosen in the menus. mode/difficulty come from mode-select;
+  // loadout is [primaryIdx, secondaryIdx] and in-game weapon switch cycles only
+  // these two. Defaults keep the original behaviour if a run starts unconfigured.
+  mode:'survival', difficulty:'vice', loadout:[...DEFAULT_LOADOUT], cash:0
 };
 // Expose the live state object for debugging and automated smoke checks.
 window.WZ_STATE = S;
@@ -282,6 +291,9 @@ const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.3, 0.85);
 composer.addPass(bloomPass);
+// Graphics-quality bloom baseline, set by the settings screen (low/med/high).
+// The day/night loop scales around this so quality stays in effect.
+let qualityBloom = 0.55;
 
 const ChromaticAberrationShader = {
   uniforms: {
@@ -494,7 +506,7 @@ function updateDayNightCycle(delta){
   const wE=S.weather==='rain'?'\uD83C\uDF27\uFE0F':S.weather==='cloudy'?'\u2601\uFE0F':S.weather==='golden'?'\uD83C\uDF05':'';
   const tE=isNight(tod)?'\uD83C\uDF19':'\u2600\uFE0F';
   ind.textContent=tE+' '+tStr+(wE?'  '+wE:'');
-  bloomPass.strength=isNight(tod)?0.85:0.55;
+  bloomPass.strength=qualityBloom*(isNight(tod)?1.55:1.0);
   if(isNight(tod)&&!S.flashlightAutoEnabled){S.flashlightAutoEnabled=true;if(!S.flashlightOn&&S.flashlightBattery>0){S.flashlightOn=true;flashlightSpot.visible=true;flashlightSpot.intensity=3;document.getElementById('flashlight-hud').style.display='block';}}
   if(!isNight(tod))S.flashlightAutoEnabled=false;
   enemies.forEach(e=>{if(!e.alive)return;if(!e._eyeGlows){e._eyeGlows=[];e.model.traverse(c=>{if(c.isMesh&&c.geometry&&c.geometry.parameters&&c.geometry.parameters.radius===0.025)e._eyeGlows.push(c);});}
@@ -1019,11 +1031,14 @@ function spawnEnemyAt(pos, type){
   const baseSpd=dist/(10*60);
   const waveSpd=waveSpeedMult(S.wave);
   const typeSpeedMult=type==='fast'?1.8:type==='heavy'?0.8:type==='boss'?0.6:1;
-  const hp=type==='boss'?500:type==='heavy'?200:type==='fast'?60:100;
+  // Difficulty scalar (rookie 0.8 / vice 1.0 / insane 1.3) folds into both
+  // enemy hp and movement speed so the chosen difficulty has a visible effect.
+  const diff=difficultyMult(S.difficulty);
+  const hp=Math.round((type==='boss'?500:type==='heavy'?200:type==='fast'?60:100)*diff);
   const pts=type==='boss'?500:type==='heavy'?150:type==='fast'?75:100;
   enemies.push({
     model, health:hp, maxHealth:hp,
-    speed:baseSpd*(0.9+Math.random()*0.2)*typeSpeedMult*waveSpd,
+    speed:baseSpd*(0.9+Math.random()*0.2)*typeSpeedMult*waveSpd*diff,
     type, animPhase:Math.random()*Math.PI*2,
     alive:true, attackTimer:0, points:pts,
     strafeDir:Math.random()>0.5?1:-1, strafeTimer:0,
@@ -2277,7 +2292,12 @@ function addKillFeed(name,pts,killNum){
 let switchTimeout=null;
 function switchWeapon(dir){
   weaponModels[S.weaponIdx].visible=false;
-  S.weaponIdx=(S.weaponIdx+dir+WEAPONS.length)%WEAPONS.length;
+  // Cycle only the two chosen loadout weapons, not the whole arsenal. Find
+  // where the current weapon sits in the loadout (default to the primary) and
+  // step to the other one.
+  const lo=normalizeLoadout(S.loadout);
+  let pos=lo.indexOf(S.weaponIdx); if(pos<0)pos=0;
+  S.weaponIdx=lo[(pos+dir+lo.length)%lo.length];
   weaponModels[S.weaponIdx].visible=true;
   weaponModels[S.weaponIdx].position.set(S.zoomed?0.05:0.3, S.zoomed?-0.2:-0.3, S.zoomed?-0.35:-0.5);
   S.ammo=weapon().maxAmmo;
@@ -2290,10 +2310,12 @@ function showWeaponSwitch(){
   const el=document.getElementById('weapon-switch');
   el.style.display='block';
   el.innerHTML='';
-  WEAPONS.forEach((w,i)=>{
+  // Only the two loadout weapons are switchable in-game, so the switch HUD
+  // lists just those.
+  normalizeLoadout(S.loadout).forEach((wi)=>{
     const d=document.createElement('div');
-    d.className='ws-item'+(i===S.weaponIdx?' active':'');
-    d.textContent=w.name;
+    d.className='ws-item'+(wi===S.weaponIdx?' active':'');
+    d.textContent=WEAPONS[wi].name;
     el.appendChild(d);
   });
   clearTimeout(switchTimeout);
@@ -2416,6 +2438,13 @@ function gameOver(){
   void goEl.offsetWidth; goEl.classList.add('visible');
   const nameMap={boss:'BOSS',heavy:'HEAVY SOLDIER',fast:'SCOUT',normal:'SOLDIER'};
   document.getElementById('killed-by').textContent='KILLED BY: '+(nameMap[lastKillerType]||'SOLDIER');
+  // Bank cash from this run so Phase B's shop has something to spend. The
+  // total persists across runs in localStorage.
+  const earned=cashFromScore(S.score);
+  let bank=0; try{bank=Math.max(0,parseInt(localStorage.getItem('warzone-cash'),10)||0);}catch(e){bank=0;}
+  bank+=earned; S.cash=bank;
+  try{localStorage.setItem('warzone-cash',String(bank));}catch(e){}
+  const cashEl=document.getElementById('results-cash'); if(cashEl)cashEl.textContent=earned.toLocaleString();
   document.getElementById('final-score').textContent=S.score;
   document.getElementById('final-kills').textContent=S.kills;
   document.getElementById('final-wave').textContent=S.wave;
@@ -2495,7 +2524,9 @@ function restart(){
   initPickups();
   bloodDecals.forEach(d=>{scene.remove(d.mesh);d.mesh.geometry.dispose();d.mesh.material.dispose();}); bloodDecals.length=0;
   debrisParticles.forEach(d=>{scene.remove(d.mesh);d.mesh.geometry.dispose();d.mesh.material.dispose();}); debrisParticles.length=0;
-  weaponModels.forEach((m,i)=>{m.visible=i===0;m.position.set(0.3,-0.3,-0.5);});
+  weaponModels.forEach((m)=>{m.position.set(0.3,-0.3,-0.5);});
+  // Start the fresh run on the chosen loadout primary, not a hardcoded slot 0.
+  applyLoadoutToState();
   document.getElementById('thermal-overlay').style.opacity='0';
   document.getElementById('streak-display').textContent='0';
   document.getElementById('wave-countdown').style.opacity='0';
@@ -2527,14 +2558,24 @@ function togglePause(){
 document.getElementById('resumeBtn').addEventListener('click', ()=>{
   if(S.paused) togglePause();
 });
+// Persist the in-game pause sliders to the same store the settings screen uses
+// so the two never drift apart.
+function persistMenuSettings(){
+  try{
+    const cur=JSON.parse(localStorage.getItem('warzone-settings')||'{}');
+    localStorage.setItem('warzone-settings',JSON.stringify({sensitivity:S.sensitivity,volume:S.masterVolume,quality:S.quality||cur.quality||'high'}));
+  }catch(e){}
+}
 document.getElementById('sens-slider').addEventListener('input', e=>{
   S.sensitivity = parseFloat(e.target.value);
   document.getElementById('sens-val').textContent = S.sensitivity.toFixed(4);
+  persistMenuSettings();
 });
 document.getElementById('vol-slider').addEventListener('input', e=>{
   S.masterVolume = parseFloat(e.target.value);
   document.getElementById('vol-val').textContent = Math.round(S.masterVolume * 100) + '%';
   if(masterGain) masterGain.gain.value = S.masterVolume;
+  persistMenuSettings();
 });
 
 /* ======= INPUT ======= */
@@ -2552,7 +2593,13 @@ document.addEventListener('keydown',e=>{
   if(k==='c')keys.c=true;
   if(e.code==='ShiftLeft'||e.code==='ShiftRight')keys.shift=true;
   if(e.code==='Space'){keys.space=true;e.preventDefault();}
-  if(e.key==='Escape'){e.preventDefault();togglePause();return;}
+  if(e.key==='Escape'){
+    e.preventDefault();
+    // In a live run ESC pauses; in the menus it walks back up the stack.
+    if(S.started) togglePause();
+    else if(window.WZ_ROUTER) window.WZ_ROUTER.back();
+    return;
+  }
   if(e.key==='`'||e.key==='Backquote'){fpsVisible=!fpsVisible;document.getElementById('fps-counter').style.display=fpsVisible?'block':'none';return;}
   if(!S.started||S.gameOver||S.paused)return;
   if(k==='r')reload();
@@ -2636,27 +2683,27 @@ charCards.forEach((card,i)=>{
   });
 });
 
-function openCharacterSelect(){
-  document.getElementById('menu').classList.add('hidden');
-  charSelectEl.classList.add('visible');
-  charSelectEl.setAttribute('aria-hidden','false');
-  selectCard(charCards[0]);
-  charCards[0].focus();
-}
-
-function closeCharacterSelect(){
-  charSelectEl.classList.remove('visible');
-  charSelectEl.setAttribute('aria-hidden','true');
-  document.getElementById('menu').classList.remove('hidden');
-  document.getElementById('startBtn').focus();
-}
-
+// DEPLOY on character select no longer starts the game directly — it applies
+// the chosen operative and advances to the loadout/garage screen, which is the
+// final step before a run begins.
 function deploy(){
   applyCharacterToState();
+  router.goLoadout();
+}
+
+// Actually start a run. Called by the router once mode, difficulty, character
+// and loadout are all chosen. This is the old deploy() body plus the run config.
+function startRun(config){
+  if(config){
+    S.mode=config.mode||'survival';
+    S.difficulty=config.difficulty||'vice';
+    S.loadout=normalizeLoadout(config.loadout);
+  }
+  applyLoadoutToState();
   document.getElementById('blocker').style.display='none';
   charSelectEl.classList.remove('visible');
   charSelectEl.setAttribute('aria-hidden','true');
-  S.started=true;S.startTime=performance.now();
+  S.started=true;S.gameOver=false;S.startTime=performance.now();
   if(!isMobile) renderer.domElement.requestPointerLock();
   if(isMobile) document.getElementById('mobile-controls').style.display='block';
   initAudio(); playAmbient();
@@ -2664,11 +2711,59 @@ function deploy(){
   announceWave();updateHUD();updatePowerups();
 }
 
-document.getElementById('startBtn').addEventListener('click',openCharacterSelect);
-document.getElementById('csBackBtn').addEventListener('click',closeCharacterSelect);
+// Make the loadout's primary the starting weapon and show its model.
+function applyLoadoutToState(){
+  const lo=normalizeLoadout(S.loadout);
+  S.loadout=lo;
+  weaponModels.forEach((m,i)=>{m.visible=i===lo[0];m.position.set(0.3,-0.3,-0.5);});
+  S.weaponIdx=lo[0];
+  S.ammo=weapon().maxAmmo;
+  S.reloading=false;
+}
+
+// Stop a live or finished run cleanly so the menu can take over. Mirrors the
+// pieces of restart() that tear the run down, without spinning a new one up.
+function stopRun(){
+  S.started=false;S.paused=false;S.gameOver=false;
+  if(!isMobile) document.exitPointerLock();
+  setZoom(false);
+  document.getElementById('pause-menu').style.display='none';
+  const goEl=document.getElementById('game-over');goEl.style.display='none';goEl.classList.remove('visible');
+  if(isMobile) document.getElementById('mobile-controls').style.display='none';
+  enemies.forEach(e=>{e.model.visible=false;enemyPool.push(e.model);});enemies.length=0;
+  if(ambientNode){try{ambientNode.stop();}catch(e){}} ambientNode=null;
+}
+
 document.getElementById('deployBtn').addEventListener('click',deploy);
+document.getElementById('csBackBtn').addEventListener('click',()=>router.back());
 document.getElementById('restartBtn').addEventListener('click',restart);
+document.getElementById('resultsMenuBtn').addEventListener('click',()=>router.quitToMenu());
+document.getElementById('pauseQuitBtn').addEventListener('click',()=>{if(S.paused)togglePause();router.quitToMenu();});
 document.getElementById('shareBtn').addEventListener('click',shareScore);
+
+/* ======= SCREEN ROUTER ======= */
+// The router (src/screens.js) owns the boot -> main menu -> submenu flow and
+// hands these hooks back to the game. Graphics quality maps to renderer pixel
+// ratio + bloom strength; volume drives masterGain; sensitivity is read live
+// in the look handler from S.sensitivity.
+function applySettings(s){
+  S.sensitivity=s.sensitivity;
+  S.masterVolume=s.volume;
+  if(masterGain) masterGain.gain.value=s.volume;
+  const ratios={low:1,medium:1.5,high:Math.min(devicePixelRatio,2)};
+  const bloom={low:0.25,medium:0.4,high:0.55};
+  renderer.setPixelRatio(ratios[s.quality]||ratios.high);
+  composer.setPixelRatio(ratios[s.quality]||ratios.high);
+  qualityBloom=bloom[s.quality]||bloom.high;
+  bloomPass.strength=qualityBloom;
+  S.quality=s.quality;
+  // Keep the in-game pause sliders in sync with the persisted settings.
+  const ss=document.getElementById('sens-slider'); if(ss){ss.value=s.sensitivity;document.getElementById('sens-val').textContent=s.sensitivity.toFixed(4);}
+  const vs=document.getElementById('vol-slider'); if(vs){vs.value=s.volume;document.getElementById('vol-val').textContent=Math.round(s.volume*100)+'%';}
+}
+const router=createRouter({startRun,stopRun,applySettings});
+window.WZ_ROUTER=router;
+router.init();
 renderer.domElement.addEventListener('click',()=>{if(!isMobile&&S.started&&!S.gameOver&&!S.paused&&!document.pointerLockElement)renderer.domElement.requestPointerLock();});
 
 /* ======= MOBILE CONTROLS ======= */
