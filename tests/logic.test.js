@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   WEAPONS,
+  CHARACTERS,
+  applyCharacter,
   calcDamageFalloff,
   HEADSHOT_MULT,
   RAPID_FIRE_MULT,
@@ -56,6 +58,85 @@ describe("WEAPONS table", () => {
     expect(WEAPONS[0].pellets).toBeUndefined();
     expect(WEAPONS[2].pellets).toBeUndefined();
     expect(WEAPONS[3].pellets).toBeUndefined();
+  });
+});
+
+describe("CHARACTERS roster", () => {
+  const STAT_KEYS = ["healthMult", "speedMult", "damageMult", "reloadMult"];
+
+  it("has between four and six selectable characters", () => {
+    expect(CHARACTERS.length).toBeGreaterThanOrEqual(4);
+    expect(CHARACTERS.length).toBeLessThanOrEqual(6);
+  });
+
+  it("every entry has the required shape", () => {
+    for (const c of CHARACTERS) {
+      expect(typeof c.id).toBe("string");
+      expect(c.id.length).toBeGreaterThan(0);
+      expect(typeof c.name).toBe("string");
+      expect(c.name.length).toBeGreaterThan(0);
+      expect(typeof c.tagline).toBe("string");
+      expect(c.tagline.length).toBeGreaterThan(0);
+      expect(typeof c.tint).toBe("number");
+      expect(c.tint).toBeGreaterThanOrEqual(0);
+      expect(c.tint).toBeLessThanOrEqual(0xffffff);
+      for (const k of STAT_KEYS) {
+        expect(typeof c[k]).toBe("number");
+      }
+    }
+  });
+
+  it("keeps every stat multiplier within a sane 0.5..2 range", () => {
+    for (const c of CHARACTERS) {
+      for (const k of STAT_KEYS) {
+        expect(c[k]).toBeGreaterThanOrEqual(0.5);
+        expect(c[k]).toBeLessThanOrEqual(2);
+      }
+    }
+  });
+
+  it("has unique ids", () => {
+    const ids = CHARACTERS.map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("every character is a real tradeoff, not all 1.0", () => {
+    const baselines = CHARACTERS.filter((c) =>
+      STAT_KEYS.every((k) => c[k] === 1),
+    );
+    // At most one pure all-rounder; the rest must move at least one stat.
+    expect(baselines.length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("applyCharacter", () => {
+  const base = { maxHealth: 100, health: 100, score: 7 };
+
+  it("scales maxHealth and refills health to the new max", () => {
+    const tanky = CHARACTERS.find((c) => c.healthMult > 1);
+    const out = applyCharacter(base, tanky);
+    expect(out.maxHealth).toBe(Math.round(100 * tanky.healthMult));
+    expect(out.health).toBe(out.maxHealth);
+  });
+
+  it("copies the speed, damage and reload multipliers onto the state", () => {
+    const c = CHARACTERS[1];
+    const out = applyCharacter(base, c);
+    expect(out.speedMult).toBe(c.speedMult);
+    expect(out.damageMult).toBe(c.damageMult);
+    expect(out.reloadMult).toBe(c.reloadMult);
+    expect(out.characterId).toBe(c.id);
+  });
+
+  it("is pure: does not mutate the input state", () => {
+    const snapshot = { ...base };
+    applyCharacter(base, CHARACTERS[2]);
+    expect(base).toEqual(snapshot);
+  });
+
+  it("preserves unrelated state fields", () => {
+    const out = applyCharacter(base, CHARACTERS[0]);
+    expect(out.score).toBe(7);
   });
 });
 

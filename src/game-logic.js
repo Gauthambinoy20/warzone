@@ -110,6 +110,72 @@ export const WEAPONS = [
   },
 ];
 
+/* ======= CHARACTERS ======= */
+// Playable operatives shown on the character-select screen. Each one is a
+// real tradeoff built around a 1.0 baseline: bump one stat, pay for it in
+// another so no pick is strictly best. `tint` is a hex int used to colour the
+// first-person weapon mesh. NOTE: index.html hardcodes one card per entry and
+// must be kept in sync with this array (same order, name, tagline, stats).
+export const CHARACTERS = [
+  {
+    id: "tanner",
+    name: "TANNER",
+    tagline: "All-rounder. No excuses.",
+    tint: 0xffffff,
+    healthMult: 1.0,
+    speedMult: 1.0,
+    damageMult: 1.0,
+    reloadMult: 1.0,
+  },
+  {
+    id: "vice",
+    name: "VICE",
+    tagline: "Glass cannon. Hits like a freight train.",
+    tint: 0xff2e88,
+    healthMult: 0.75,
+    speedMult: 1.1,
+    damageMult: 1.45,
+    reloadMult: 1.0,
+  },
+  {
+    id: "razor",
+    name: "RAZOR",
+    tagline: "Fast hands, faster feet.",
+    tint: 0x00e5ff,
+    healthMult: 0.9,
+    speedMult: 1.3,
+    damageMult: 0.9,
+    reloadMult: 0.65,
+  },
+  {
+    id: "ghost",
+    name: "GHOST",
+    tagline: "Slow, silent, unkillable.",
+    tint: 0xffa028,
+    healthMult: 1.6,
+    speedMult: 0.8,
+    damageMult: 0.95,
+    reloadMult: 1.15,
+  },
+];
+
+// Pure helper: returns a NEW state object with the character's multipliers
+// folded in. Health and maxHealth scale together so you spawn at full. Speed,
+// damage and reload multipliers are stored on the state for main.js to read
+// at the point each one is applied (movement, hit math, reload timer).
+export function applyCharacter(baseState, char) {
+  const maxHealth = Math.round((baseState.maxHealth || 100) * char.healthMult);
+  return {
+    ...baseState,
+    maxHealth,
+    health: maxHealth,
+    speedMult: char.speedMult,
+    damageMult: char.damageMult,
+    reloadMult: char.reloadMult,
+    characterId: char.id,
+  };
+}
+
 /* ======= DAMAGE MATH ======= */
 // Distance-based damage falloff. Full damage inside the optimal range,
 // fades to 30% at max range, linearly in between.
