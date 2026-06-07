@@ -30,6 +30,16 @@ import {
   LEGACY_CASH_STORAGE_KEY,
   graphicsPreset,
   placeAlongRoads,
+  isBossWave,
+  bossHealth,
+  BOSS_SPECIAL,
+  isEnemyUnlocked,
+  unlockedEnemyTypes,
+  enemyPayout,
+  EXPLODER,
+  radialDamage,
+  streakTier,
+  streakTone,
 } from "./game-logic.js";
 import { createRouter } from "./screens.js";
 
@@ -1156,13 +1166,27 @@ function setWeather(t){
 /* ======= ENEMIES ======= */
 const enemies=[], enemyPool=[];
 
+// Distinct colour per enemy type so threats read at a glance. The base grunt
+// keeps the original olive randomisation; the Phase D roster each get a strong
+// signature tint applied to the uniform.
+function enemyUniformColor(type){
+  switch(type){
+    case 'heavy': case 'boss': return 0x5a2020; // dark red armour
+    case 'ranged': return 0x2a4a8a; // blue marksman
+    case 'exploder': return 0xcc6600; // orange, the fuse colour
+    case 'shielded': return 0x445566; // steel grey
+    case 'swarm': return 0x6a3a6a; // purple, the cluster colour
+    default: return [0x556b2f,0x4a5a4a,0x5a5a3a][Math.floor(Math.random()*3)];
+  }
+}
+
 function mkEnemyModel(type){
   const g=new THREE.Group();
   const heavy=type==='heavy';
   const fast=type==='fast';
   const boss=type==='boss';
   const skin=[0xdeb887,0xc68c53,0xf5deb3,0xd2a679][Math.floor(Math.random()*4)];
-  const uniform=(heavy||boss)?0x5a2020:[0x556b2f,0x4a5a4a,0x5a5a3a][Math.floor(Math.random()*3)];
+  const uniform=enemyUniformColor(type);
   const matU=new THREE.MeshStandardMaterial({color:uniform,roughness:0.7});
   const matS=new THREE.MeshStandardMaterial({color:skin,roughness:0.55});
   const matB=new THREE.MeshStandardMaterial({color:0x222222,roughness:0.9});
@@ -1226,6 +1250,22 @@ function mkEnemyModel(type){
   const mf=new THREE.Mesh(new THREE.SphereGeometry(0.07,4,4),new THREE.MeshBasicMaterial({color:0xffaa33,transparent:true,opacity:0}));
   mf.material.toneMapped = false;
   mf.position.set(0.35,0.95,-0.58); mf.name='muzzle'; g.add(mf);
+
+  // Shielded: a front riot plate that blocks frontal damage until flanked or
+  // headshot. Tagged 'shieldPlate' so the hit code can detect and ignore body
+  // hits while the shield is up.
+  if(type==='shielded'){
+    const plate=new THREE.Mesh(new THREE.BoxGeometry(0.6,0.9,0.06),
+      new THREE.MeshStandardMaterial({color:0x8899aa,metalness:0.6,roughness:0.4,emissive:new THREE.Color(0x113355),emissiveIntensity:0.4}));
+    plate.position.set(0,1.0,-0.32); plate.name='shieldPlate'; plate.castShadow=true; g.add(plate);
+  }
+  // Exploder: a glowing core that pulses faster as the fuse burns. Tagged so the
+  // fuse tell can flash it.
+  if(type==='exploder'){
+    const core=new THREE.Mesh(new THREE.SphereGeometry(0.16,10,10),
+      new THREE.MeshBasicMaterial({color:0xff6600}));
+    core.material.toneMapped=false; core.position.set(0,1.05,0); core.name='exploderCore'; g.add(core);
+  }
   return g;
 }
 
@@ -1266,21 +1306,37 @@ function getSpawnPosition(forceType){
 
 function spawnEnemyAt(pos, type){
   let model;
-  if(enemyPool.length>0){model=enemyPool.pop();model.visible=true;}
-  else{model=mkEnemyModel(type);scene.add(model);}
+  // Pool is type-aware: only reuse a model built for the same type so distinct
+  // silhouettes (shield plate, exploder core, boss bulk) never bleed across
+  // types. A mismatched pooled model is left in the pool for its own type.
+  const idx=enemyPool.findIndex(m=>m.userData.enemyType===type);
+  if(idx>=0){model=enemyPool.splice(idx,1)[0];model.visible=true;}
+  else{model=mkEnemyModel(type);model.userData.enemyType=type;scene.add(model);}
   model.position.set(pos.x,0,pos.z);
-  const sc=type==='heavy'?1.25:type==='fast'?0.7:type==='boss'?2.0:1;
-  model.scale.setScalar(sc); model.rotation.set(0,0,0);
+  // Boss scales up with its tier so a wave-25 boss looms larger than wave-5.
+  const bossScale=type==='boss'?2.0+Math.floor(S.wave/5-1)*0.25:1;
+  const sc=type==='heavy'?1.25:type==='fast'?0.7:type==='swarm'?0.6:type==='shielded'?1.1:type==='boss'?bossScale:1;
+  model.scale.setScalar(sc); model.rotation.set(0,0,0); model.position.y=0;
   model.traverse(c=>{if(c.material){c.material.transparent=false;c.material.opacity=1;}});
+  // Reset per-type child state that the run mutates, so a pooled model starts clean.
+  model.traverse(c=>{
+    if(c.name==='exploderCore'){c.scale.setScalar(1);c.material.color.setHex(0xff6600);}
+    if(c.isMesh&&c.material&&c.material.emissive&&!S.thermalActive){c.material.emissiveIntensity=(type==='boss')?0.3:0;}
+  });
   const dist=Math.max(Math.sqrt(pos.x*pos.x+pos.z*pos.z),20);
   const baseSpd=dist/(10*60);
   const waveSpd=waveSpeedMult(S.wave);
-  const typeSpeedMult=type==='fast'?1.8:type==='heavy'?0.8:type==='boss'?0.6:1;
+  const typeSpeedMult=type==='fast'?1.8:type==='heavy'?0.8:type==='boss'?0.6
+    :type==='swarm'?1.5:type==='exploder'?1.6:type==='ranged'?0.7:type==='shielded'?0.7:1;
   // Difficulty scalar (rookie 0.8 / vice 1.0 / insane 1.3) folds into both
   // enemy hp and movement speed so the chosen difficulty has a visible effect.
   const diff=difficultyMult(S.difficulty);
-  const hp=Math.round((type==='boss'?500:type==='heavy'?200:type==='fast'?60:100)*diff);
-  const pts=type==='boss'?500:type==='heavy'?150:type==='fast'?75:100;
+  // Boss HP follows the pure curve (steep with tier); everyone else keeps the
+  // flat per-type values scaled by difficulty.
+  const baseHp=type==='boss'?bossHealth(S.wave,1)
+    :type==='heavy'?200:type==='fast'?60:type==='shielded'?160:type==='ranged'?70:type==='exploder'?50:type==='swarm'?30:100;
+  const hp=type==='boss'?bossHealth(S.wave,diff):Math.round(baseHp*diff);
+  const pts=enemyPayout(type).score;
   enemies.push({
     model, health:hp, maxHealth:hp,
     speed:baseSpd*(0.9+Math.random()*0.2)*typeSpeedMult*waveSpd*diff,
@@ -1289,23 +1345,41 @@ function spawnEnemyAt(pos, type){
     strafeDir:Math.random()>0.5?1:-1, strafeTimer:0,
     dodgeTimer:2+Math.random()*3,
     shootTimer:0.5+Math.random()*2, shooting:false,
-    hitFlashTimer:0
+    hitFlashTimer:0,
+    // Phase D per-type state. Boss special attack telegraph + cooldown; exploder
+    // fuse; shielded plate (front armour up until flanked/headshot).
+    specialTimer:type==='boss'?BOSS_SPECIAL.cooldown:0,
+    windupTimer:0, fuseTimer:0, shieldUp:type==='shielded'
   });
 }
 
+// Weighted pick of a regular enemy type from the roster unlocked on this wave.
+// Rarer/spikier threats get lower weights so the wave still reads as mostly
+// grunts with the occasional specialist. Always returns a type unlocked for the
+// current wave (falls back to 'normal').
+function pickEnemyType(wave){
+  const weights={normal:1.0,fast:0.35,heavy:0.2,ranged:0.3,swarm:0.25,shielded:0.15,exploder:0.18};
+  const pool=unlockedEnemyTypes(wave).filter(t=>isEnemyUnlocked(t,wave));
+  let total=0; for(const t of pool) total+=weights[t]||0.1;
+  let r=Math.random()*total;
+  for(const t of pool){ r-=(weights[t]||0.1); if(r<=0) return t; }
+  return 'normal';
+}
+
 function spawnEnemy(forceType){
-  const canBeHeavy=S.wave>=3; const canBeFast=S.wave>=2;
-  let type=forceType||'normal';
-  if(!forceType){
-    const r=Math.random();
-    if(canBeHeavy&&r>0.85)type='heavy';
-    else if(canBeFast&&r>0.7)type='fast';
-  }
+  let type=forceType||pickEnemyType(S.wave);
   const pos=getSpawnPosition(forceType);
   spawnEnemyAt(pos, type);
 
-  // 10% chance squad pair (not boss)
-  if(type!=='boss'&&!forceType&&Math.random()<0.1){
+  // Swarm enemies arrive in a cluster of 3-4 weak bodies, not alone.
+  if(type==='swarm'&&!forceType){
+    const extra=2+Math.floor(Math.random()*2);
+    for(let i=0;i<extra;i++){
+      spawnEnemyAt({x:pos.x+(Math.random()-0.5)*4, z:pos.z+(Math.random()-0.5)*4}, 'swarm');
+      enemiesSpawned++;
+    }
+  } else if(type!=='boss'&&!forceType&&Math.random()<0.1){
+    // 10% chance squad pair (non-swarm, non-boss).
     spawnEnemyAt({x:pos.x+(Math.random()-0.5)*3, z:pos.z+(Math.random()-0.5)*3}, type);
     enemiesSpawned++;
   }
@@ -1319,6 +1393,14 @@ function spawnEnemy(forceType){
     enemiesSpawned+=2;
   }
 }
+
+// Test/debug hook: force-spawn an enemy of a given type at a fixed distance so
+// automated smoke checks can reach a boss without grinding five waves. Kept tiny
+// and only used by headless verification; it routes through the normal spawn so
+// pooling/HP/payout paths are exercised exactly as in a real run.
+window.WZ_SPAWN = (type) => { if (S.started && !S.gameOver) spawnEnemy(type); };
+// Debug snapshot of the live enemy roster for headless verification.
+window.WZ_ENEMIES = () => enemies.filter((e) => e.alive).map((e) => e.type);
 
 /* ======= WEAPON MODELS ======= */
 const weaponModels=[];
@@ -1476,6 +1558,56 @@ function mkTracer(origin,dir,color){
   t.dir.copy(dir); t.life=0.25; t.pooled=true;
   tracers.push(t);
 }
+
+/* ======= ENEMY PROJECTILES (PHASE D) =======
+   Slow, visible, dodgeable orbs fired by ranged enemies and the boss burst.
+   Pooled and capped so a long run can never leak meshes or grow unbounded. */
+const enemyProjectiles=[];
+const enemyProjPool=[];
+const MAX_ENEMY_PROJ=60;
+function mkEnemyProjectile(origin,dir,speed,dmg,color){
+  if(enemyProjectiles.length>=MAX_ENEMY_PROJ) return; // hard cap, degrade safely
+  let p;
+  if(enemyProjPool.length>0){ p=enemyProjPool.pop(); p.mesh.visible=true; }
+  else{
+    const m=new THREE.Mesh(new THREE.SphereGeometry(0.18,8,8),
+      new THREE.MeshBasicMaterial({color:color||0xff5522,transparent:true,opacity:0.95}));
+    m.material.toneMapped=false; scene.add(m);
+    p={mesh:m,vel:new THREE.Vector3(),life:0,dmg:0};
+  }
+  p.mesh.material.color.setHex(color||0xff5522);
+  p.mesh.position.copy(origin);
+  p.vel.copy(dir).normalize().multiplyScalar(speed);
+  p.life=4; p.dmg=dmg;
+  enemyProjectiles.push(p);
+}
+function updateEnemyProjectiles(delta){
+  const pp=camera.position;
+  for(let i=enemyProjectiles.length-1;i>=0;i--){
+    const p=enemyProjectiles[i];
+    p.mesh.position.addScaledVector(p.vel, delta*60);
+    p.life-=delta;
+    // Hit the player: dodgeable, so only a tight radius and only when not shielded.
+    const dx=p.mesh.position.x-pp.x, dy=p.mesh.position.y-pp.y, dz=p.mesh.position.z-pp.z;
+    const hit=(dx*dx+dy*dy+dz*dz)<1.1;
+    if(hit && !S.shieldActive && !S.gameOver){
+      const dmg=p.dmg*(S.upgrades?.damageTakenMult||1);
+      S.health-=dmg; S.damageTaken+=dmg; resetKillStreak();
+      showDamage(); playDamage(); pulseDamageVignette(); updateHUD();
+      screenShake=0.6;
+      if(S.health<=0){ lastKillerType='ranged'; gameOver(); }
+    }
+    if(p.life<=0 || hit || p.mesh.position.y<0){
+      p.mesh.visible=false; enemyProjPool.push(p);
+      enemyProjectiles.splice(i,1);
+    }
+  }
+}
+function clearEnemyProjectiles(){
+  for(const p of enemyProjectiles){ p.mesh.visible=false; enemyProjPool.push(p); }
+  enemyProjectiles.length=0;
+}
+
 function mkHitFX(pos,kill){
   const n=kill?30:10;
   for(let i=0;i<n;i++){
@@ -1876,6 +2008,25 @@ function shoot(){
             S.headshots++;
           }
 
+          // Shielded enemies carry a front riot plate. A direct plate hit (or a
+          // body hit while the player is roughly in front) is blocked down to a
+          // chip until you flank around or land a headshot, which bypass it.
+          if(e.type==='shielded' && e.shieldUp && !isHeadshot){
+            const toPlayer=new THREE.Vector3(camera.position.x-e.model.position.x,0,camera.position.z-e.model.position.z).normalize();
+            const facing=new THREE.Vector3(Math.sin(e.model.rotation.y),0,Math.cos(e.model.rotation.y));
+            const frontal=facing.dot(toPlayer)>0.45;
+            if(hitObjName.includes('shield') || frontal){
+              // Blocked: spark off the plate, tiny chip damage, no blood.
+              dmg *= 0.12;
+              if(typeof spawnSparks==='function') spawnSparks(hp,6);
+              if(audioCtx) makeTone(2200,0.05,0.2,'square');
+              showHitMarker(false,false);
+              e.health -= dmg; S.shotsHit++; S.damageDealt += dmg;
+              crosshairFreezeTimer = 60; crosshairTintColor = '#88aaff'; crosshairTintTimer = 60;
+              break;
+            }
+          }
+
           e.health -= dmg;
           S.shotsHit++;
           S.damageDealt += dmg;
@@ -1883,6 +2034,9 @@ function shoot(){
           mkBloodDecal(hp);
           showHitMarker(e.health<=0, isHeadshot);
           showDmgNumber(hp, dmg, isHeadshot);
+          // Big-hit punch: heavy single hits flash the screen faintly and kick
+          // the shake harder so weight scales with damage.
+          if(dmg>=80){ flashScreen(0.18); screenShake=Math.max(screenShake,0.5); }
 
           // Hit confirmation: freeze crosshair spread and tint white
           crosshairFreezeTimer = 80;
@@ -1927,12 +2081,12 @@ function showHitMarker(kill, isHeadshot){
 
 /* ======= KILL STREAK SYSTEM ======= */
 function checkKillStreak(){
-  if(S.killStreak === 3){
-    showStreakAnnounce('KILLING SPREE');
-  } else if(S.killStreak === 5){
-    showStreakAnnounce('RAMPAGE');
-  } else if(S.killStreak === 10){
-    showStreakAnnounce('UNSTOPPABLE');
+  // Escalating announcer: only fire when the streak count crosses a named tier,
+  // and play a tone that rises with the tier.
+  const tier=streakTier(S.killStreak);
+  if(tier){
+    showStreakAnnounce(tier);
+    playStreakTone(streakTone(S.killStreak));
   }
   document.getElementById('streak-display').textContent = S.killStreak;
 }
@@ -1960,9 +2114,23 @@ function killEnemy(e){
   const killHeal=25+(S.upgrades?.healPerKill||0);
   S.health=Math.min(S.maxHealth, S.health+killHeal);
   showHeal();
-  const nameMap = {boss:'BOSS',heavy:'Heavy Soldier',fast:'Scout',normal:'Soldier'};
+  const nameMap = {boss:'BOSS',heavy:'Heavy Soldier',fast:'Scout',normal:'Soldier',
+    ranged:'Marksman',exploder:'Bomber',shielded:'Shieldbearer',swarm:'Swarmer'};
   addKillFeed(nameMap[e.type]||'Soldier',pts,S.kills);
   checkKillStreak();
+
+  // Killing a boss is the spectacle payout: big bonus cash banked immediately,
+  // a longer slow-mo beat, a screen flash and the boss bar torn down.
+  if(e.type==='boss'){
+    const cashReward=enemyPayout('boss').cash;
+    metaSave={cash:metaSave.cash+cashReward, owned:metaSave.owned};
+    persistSave(metaSave); S.cash=metaSave.cash;
+    timeScale=0.2; timeScaleTarget=1.0; setTimeout(()=>{ timeScaleLerpSpeed=2.5; },600);
+    flashScreen(0.7); screenShake=1.2;
+    if(audioCtx){ makeTone(110,0.6,0.5,'sawtooth'); makeTone(55,0.9,0.4,'sine',0.1); }
+    showBossAnnounce('BOSS DOWN');
+    hideBossBar();
+  }
 
   const ds=performance.now();const sr=e.model.rotation.x;
   (function da(){const t=(performance.now()-ds)/700;if(t<1){e.model.rotation.x=sr+t*(Math.PI/2);e.model.position.y=-t*0.5;e.model.traverse(c=>{if(c.material){c.material.transparent=true;c.material.opacity=1-t*0.6;}});requestAnimationFrame(da);}else{setTimeout(()=>{e.model.visible=false;enemyPool.push(e.model);const i=enemies.indexOf(e);if(i>-1)enemies.splice(i,1);},600);}})();
@@ -2051,6 +2219,50 @@ function pushOutOfBuildings(ex, ez, padding, nearby){
   return { x: px, z: pz };
 }
 
+/* ======= PHASE D: SPECIAL ATTACKS ======= */
+// Exploder detonation: a visible blast that hurts the player within radius
+// (falloff) and chips nearby enemies, then the exploder dies. No HP reward path
+// abuse: it dies via killEnemy so the payout/streak logic stays unified.
+function detonateExploder(e){
+  if(!e.alive) return;
+  const pos=e.model.position.clone(); pos.y=0.5;
+  mkExplosion(pos); flashScreen(0.45);
+  if(audioCtx) playGrenadeExplosion();
+  const pd=Math.hypot(camera.position.x-pos.x, camera.position.z-pos.z);
+  if(pd<EXPLODER.radius && !S.shieldActive && !S.gameOver){
+    const dmg=radialDamage(EXPLODER.damage, pd, EXPLODER.radius)*(S.upgrades?.damageTakenMult||1);
+    if(dmg>0){
+      S.health-=dmg; S.damageTaken+=dmg; resetKillStreak();
+      showDamage(); playDamage(); pulseDamageVignette(); screenShake=0.9; updateHUD();
+      if(S.health<=0){ lastKillerType='exploder'; gameOver(); }
+    }
+  }
+  killEnemy(e);
+}
+
+// Boss slam: a big radial shockwave centred on the boss after the windup tell.
+// Dodgeable by being outside the radius. Damage falls off to the edge.
+function bossSlam(e){
+  if(!e.alive) return;
+  if(e._bossBaseScale===undefined) e._bossBaseScale=e.model.scale.x;
+  e.model.scale.setScalar(e._bossBaseScale);
+  // Drop the windup glow back to the boss's resting ember.
+  if(!S.thermalActive) e.model.traverse(c=>{if(c.isMesh&&c.material&&c.material.emissive){c.material.emissive.setHex(0x330000);c.material.emissiveIntensity=0.3;}});
+  const pos=e.model.position.clone(); pos.y=0.4;
+  mkExplosion(pos); flashScreen(0.5); screenShake=1.0;
+  if(audioCtx) playGrenadeExplosion();
+  const pd=Math.hypot(camera.position.x-pos.x, camera.position.z-pos.z);
+  if(pd<BOSS_SPECIAL.slamRadius && !S.shieldActive && !S.gameOver){
+    const dmg=radialDamage(BOSS_SPECIAL.slamDamage, pd, BOSS_SPECIAL.slamRadius)*(S.upgrades?.damageTakenMult||1);
+    if(dmg>0){
+      S.health-=dmg; S.damageTaken+=dmg; resetKillStreak();
+      showDamage(); playDamage(); pulseDamageVignette(); updateHUD();
+      showHitDirection(e.model.position);
+      if(S.health<=0){ lastKillerType='boss'; gameOver(); }
+    }
+  }
+}
+
 /* ======= ENEMY AI ======= */
 function updateEnemies(delta){
   const pp=camera.position.clone();pp.y=0;
@@ -2082,6 +2294,42 @@ function updateEnemies(delta){
     const dist=toP.length();
     const dir=toP.clone().normalize();
 
+    // --- Exploder: rush, then a telegraphed fuse before a radial blast ---
+    if(e.type==='exploder'){
+      if(e.fuseTimer>0){
+        e.fuseTimer-=delta;
+        // Tell: pulse the glowing core faster as the fuse burns down.
+        const f=1-(e.fuseTimer/EXPLODER.fuse);
+        e.model.traverse(c=>{if(c.name==='exploderCore'){c.scale.setScalar(1+Math.sin(performance.now()*0.02*(1+f*4))*0.4*f);c.material.color.setHex(f>0.5?0xff2200:0xff8800);}});
+        if(e.fuseTimer<=0){ detonateExploder(e); continue; }
+      } else if(dist<EXPLODER.triggerDist){
+        e.fuseTimer=EXPLODER.fuse;
+        if(audioCtx) makeTone(900,0.12,0.25,'square');
+      }
+    }
+
+    // --- Boss: telegraphed special (radial slam) on a cooldown ---
+    if(e.type==='boss'){
+      if(e.windupTimer>0){
+        // Remember the resting scale once, then pulse around it as the tell.
+        if(e._bossBaseScale===undefined) e._bossBaseScale=e.model.scale.x;
+        e.windupTimer-=delta;
+        const t=Math.max(0,e.windupTimer/BOSS_SPECIAL.windup);
+        const pulse=1+Math.sin((1-t)*Math.PI*6)*0.06;
+        e.model.scale.setScalar(e._bossBaseScale*pulse);
+        // Tell: red emissive flash for the whole windup window.
+        e.model.traverse(c=>{if(c.isMesh&&c.material&&c.material.emissive&&!S.thermalActive){c.material.emissive.setHex(0xff0000);c.material.emissiveIntensity=0.6*(1-t);}});
+        if(e.windupTimer<=0){ bossSlam(e); }
+      } else {
+        e.specialTimer-=delta;
+        if(e.specialTimer<=0 && dist<26){
+          e.specialTimer=BOSS_SPECIAL.cooldown;
+          e.windupTimer=BOSS_SPECIAL.windup;
+          if(audioCtx){ makeTone(140,BOSS_SPECIAL.windup,0.35,'sawtooth'); }
+        }
+      }
+    }
+
     // Fast enemies zigzag more frequently (0.5-1.0s instead of 1-2.5s)
     e.dodgeTimer-=delta;
     if(e.dodgeTimer<=0){
@@ -2099,7 +2347,13 @@ function updateEnemies(delta){
     const strafe=new THREE.Vector3(-dir.z,0,dir.x).multiplyScalar(e.strafeDir * lowHpMult * strafeSpeedMult);
     let moveDir, animSpeed, moveSpeedMult;
 
-    if(heavyBerserker){
+    if(e.type==='ranged' && dist<14){
+      // Ranged kiter: keep its distance. Back away while strafing so it stays a
+      // dodgeable shooter rather than dog-piling into melee range.
+      moveDir=dir.clone().multiplyScalar(-0.7).add(strafe.clone().multiplyScalar(0.6)).normalize();
+      moveSpeedMult = 0.8;
+      animSpeed=10;
+    } else if(heavyBerserker){
       // Berserker mode: charge straight at player at 2x speed
       moveDir=dir.clone().normalize();
       moveSpeedMult = 2.0;
@@ -2274,34 +2528,52 @@ function updateEnemies(delta){
       }
     }
 
-    // Shooting AI with wave-scaling accuracy
-    if(dist<35){
+    // Shooting AI with wave-scaling accuracy. Exploder and swarm never shoot —
+    // they rush. Ranged fires slow, dodgeable projectiles; everyone else uses
+    // the original hitscan tracer.
+    const canShoot = e.type!=='exploder' && e.type!=='swarm';
+    if(canShoot && dist<35){
       e.shootTimer-=delta;
       if(e.shootTimer<=0){
-        e.shootTimer=e.type==='heavy'||e.type==='boss'?0.8+Math.random()*0.6:1.2+Math.random()*1;
+        // Ranged enemies fire a touch faster to justify keeping their distance.
+        e.shootTimer=e.type==='heavy'||e.type==='boss'?0.8+Math.random()*0.6
+          :e.type==='ranged'?1.0+Math.random()*0.7:1.2+Math.random()*1;
         e.shooting=true;
         e.model.traverse(c=>{if(c.name==='muzzle'){c.material.opacity=1;setTimeout(()=>{c.material.opacity=0;},80);}});
         const gunPos=new THREE.Vector3();
         e.model.traverse(c=>{if(c.name==='muzzle')c.getWorldPosition(gunPos);});
-        if(gunPos.length()>0){
-          const shootDir=pp.clone().add(new THREE.Vector3(0,1.5,0)).sub(gunPos).normalize();
-          shootDir.x+=(Math.random()-0.5)*0.08;
-          shootDir.z+=(Math.random()-0.5)*0.08;
-          mkTracer(gunPos,shootDir,0xff6622);
-        }
-        const baseHitChance=dist<6?0.45:dist<15?0.25:dist<25?0.12:0.06;
-        const accuracyMult = waveAccuracyMult(S.wave);
-        const hitChance = baseHitChance * accuracyMult;
-        if(Math.random()<hitChance&&!S.shieldActive){
-          // Iron Skin scales down everything that hits the player (mult < 1).
-          const dmg=(e.type==='heavy'||e.type==='boss'?14:9)*(S.upgrades?.damageTakenMult||1);
-          S.health-=dmg;
-          S.damageTaken+=dmg;
-          resetKillStreak();
-          showDamage();playDamage();updateHUD();
-          screenShake = 0.5;
-          showHitDirection(e.model.position);
-          if(S.health<=0){ lastKillerType=e.type; gameOver(); }
+        const aim=pp.clone().add(new THREE.Vector3(0,1.4,0));
+        if(e.type==='ranged'){
+          // Lead-free, slow orb the player can sidestep. Spread widens with wave
+          // accuracy only mildly so it stays fair.
+          if(gunPos.length()>0){
+            const sdir=aim.clone().sub(gunPos);
+            const jitter=0.12/Math.min(2,waveAccuracyMult(S.wave));
+            sdir.x+=(Math.random()-0.5)*jitter; sdir.z+=(Math.random()-0.5)*jitter;
+            mkEnemyProjectile(gunPos, sdir, 0.28, 12, 0x33ccff);
+            if(audioCtx) makeTone(420,0.08,0.18,'square');
+          }
+        } else {
+          if(gunPos.length()>0){
+            const shootDir=aim.clone().add(new THREE.Vector3(0,0.1,0)).sub(gunPos).normalize();
+            shootDir.x+=(Math.random()-0.5)*0.08;
+            shootDir.z+=(Math.random()-0.5)*0.08;
+            mkTracer(gunPos,shootDir,0xff6622);
+          }
+          const baseHitChance=dist<6?0.45:dist<15?0.25:dist<25?0.12:0.06;
+          const accuracyMult = waveAccuracyMult(S.wave);
+          const hitChance = baseHitChance * accuracyMult;
+          if(Math.random()<hitChance&&!S.shieldActive){
+            // Iron Skin scales down everything that hits the player (mult < 1).
+            const dmg=(e.type==='heavy'||e.type==='boss'?14:9)*(S.upgrades?.damageTakenMult||1);
+            S.health-=dmg;
+            S.damageTaken+=dmg;
+            resetKillStreak();
+            showDamage();playDamage();updateHUD();
+            screenShake = 0.5;
+            showHitDirection(e.model.position);
+            if(S.health<=0){ lastKillerType=e.type; gameOver(); }
+          }
         }
       }
     }
@@ -2375,10 +2647,13 @@ function updateWaves(delta){
     S.waveCountdown = 5;
     // Replenish grenade on wave transition
     S.grenades = Math.min(S.maxGrenades, S.grenades + 1);
-    // Boss every 5 waves
-    if(S.wave % 5 === 0){
-      showBossAnnounce();
-      setTimeout(()=>{ spawnEnemy('boss'); enemiesSpawned++; }, 2000);
+    // Boss every 5 waves: announce, then drop a single big boss after a beat so
+    // the "BOSS INCOMING" tell lands before it appears.
+    if(isBossWave(S.wave)){
+      showBossAnnounce('BOSS INCOMING');
+      if(audioCtx){ makeTone(70,0.8,0.5,'sawtooth'); makeTone(50,1.0,0.4,'sine',0.2); }
+      flashScreen(0.4);
+      setTimeout(()=>{ if(S.started&&!S.gameOver){ spawnEnemy('boss'); enemiesSpawned++; } }, 2000);
     }
     announceWave();updateHUD();
   }
@@ -2390,11 +2665,29 @@ function announceWave(){
   setTimeout(()=>{el.style.opacity='0';},2000);
 }
 
-function showBossAnnounce(){
+function showBossAnnounce(text){
   const el = document.getElementById('boss-announce');
-  el.textContent = 'BOSS INCOMING';
+  el.textContent = text || 'BOSS INCOMING';
   el.style.opacity = '1';
   setTimeout(()=>{ el.style.opacity = '0'; }, 3000);
+}
+
+/* ======= BOSS HEALTH BAR ======= */
+// A single prominent top-of-screen bar for the active boss. Driven each frame
+// from the live boss entity; hidden when no boss is alive.
+function updateBossBar(){
+  const wrap=document.getElementById('boss-bar');
+  if(!wrap) return;
+  const boss=enemies.find(e=>e.alive && e.type==='boss');
+  if(!boss){ if(wrap.style.opacity!=='0') wrap.style.opacity='0'; return; }
+  wrap.style.opacity='1';
+  const pct=Math.max(0,(boss.health/boss.maxHealth)*100);
+  const fill=document.getElementById('boss-bar-fill');
+  if(fill) fill.style.width=pct+'%';
+}
+function hideBossBar(){
+  const wrap=document.getElementById('boss-bar');
+  if(wrap) wrap.style.opacity='0';
 }
 
 /* ======= POWERUPS ======= */
@@ -2535,6 +2828,30 @@ function updateHUD(){
 }
 function showDamage(){document.getElementById('damage-overlay').style.opacity='0.6';setTimeout(()=>{document.getElementById('damage-overlay').style.opacity='0';},300);chromaticAmount=0.005;}
 function showHeal(){document.getElementById('heal-overlay').style.opacity='0.5';setTimeout(()=>{document.getElementById('heal-overlay').style.opacity='0';},400);}
+
+/* ======= JUICE++ (PHASE D) ======= */
+// A quick red vignette pulse on the damage overlay, sharper than the base
+// flash, for projectile / explosion hits so taking damage always reads.
+function pulseDamageVignette(){
+  const el=document.getElementById('damage-overlay');
+  el.style.transition='none'; el.style.opacity='0.85';
+  void el.offsetWidth;
+  el.style.transition='opacity 0.35s'; el.style.opacity='0';
+}
+// A white screen-flash burst, scaled by intensity (0..1), reused for big hits,
+// boss slams and exploder blasts. Builds on the existing #screen-flash element.
+function flashScreen(intensity){
+  const el=document.getElementById('screen-flash');
+  el.style.transition='none'; el.style.opacity=String(Math.min(0.9,intensity));
+  void el.offsetWidth;
+  el.style.transition='opacity 0.18s'; el.style.opacity='0';
+}
+// Rising announcer tone for the streak ladder (frequency from streakTone).
+function playStreakTone(freq){
+  if(!audioCtx||!freq) return;
+  makeTone(freq,0.18,0.4,'square');
+  makeTone(freq*1.5,0.12,0.18,'sine',0.05);
+}
 function addKillFeed(name,pts,killNum){
   const f=document.getElementById('kill-feed');
   const m=document.createElement('div');m.className='kill-msg';m.textContent='\u2715 '+name+' +'+pts+' [Kill #'+(killNum||S.kills)+']';f.appendChild(m);
@@ -2777,6 +3094,7 @@ function restart(){
   crosshairSpread=0; crosshairFreezeTimer=0; crosshairTintTimer=0; crosshairKillScale=1.0; sustainedFireTimer=0; lastFireTime=0;
   enemiesSpawned=0;spawnTimer=0;
   enemies.forEach(e=>{e.model.visible=false;enemyPool.push(e.model);});enemies.length=0;
+  clearEnemyProjectiles(); hideBossBar();
   pickups.forEach(p=>scene.remove(p.group));pickups.length=0;
   initPickups();
   bloodDecals.forEach(d=>{scene.remove(d.mesh);d.mesh.geometry.dispose();d.mesh.material.dispose();}); bloodDecals.length=0;
@@ -2994,6 +3312,7 @@ function stopRun(){
   const goEl=document.getElementById('game-over');goEl.style.display='none';goEl.classList.remove('visible');
   if(isMobile) document.getElementById('mobile-controls').style.display='none';
   enemies.forEach(e=>{e.model.visible=false;enemyPool.push(e.model);});enemies.length=0;
+  clearEnemyProjectiles(); hideBossBar();
   if(ambientNode){try{ambientNode.stop();}catch(e){}} ambientNode=null;
 }
 
@@ -3319,9 +3638,11 @@ function animate(){
   }
 
   updateEnemies(delta);
+  updateEnemyProjectiles(delta);
   updateWaves(delta);
   updatePickups(delta);
   updateEnemyHealthBars();
+  updateBossBar();
 
   // Screen shake (VFX)
   if(screenShake > 0.001){

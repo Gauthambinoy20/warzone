@@ -772,6 +772,40 @@ canvas {
     0 2px 30px rgba(0, 0, 0, 0.5);
   text-transform: uppercase;
 }
+#boss-bar {
+  position: fixed;
+  top: 80px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(620px, 70vw);
+  z-index: 28;
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
+  text-align: center;
+}
+#boss-bar-label {
+  color: #ff3355;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 5px;
+  margin-bottom: 4px;
+  text-shadow: 0 0 12px rgba(255, 30, 60, 0.8);
+}
+#boss-bar-track {
+  height: 16px;
+  border: 2px solid rgba(255, 60, 80, 0.8);
+  border-radius: 4px;
+  background: rgba(20, 0, 0, 0.6);
+  overflow: hidden;
+  box-shadow: 0 0 18px rgba(255, 0, 30, 0.5);
+}
+#boss-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #ff0033, #ff7755);
+  transition: width 0.12s linear;
+}
 #pause-menu {
   position: fixed;
   top: 0;
