@@ -1,0 +1,12 @@
+# gitleaks config. Uses the default ruleset and allowlists a couple of
+# false positives only. This repo has no secrets: it is a single-author
+# static browser game with no .env, no API keys and no credentials.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Dense game-code expressions the generic-api-key rule mis-flags (e.g. isCrouching=keys.c). Not secrets."
+regexTarget = "match"
+regexes = [
+  '''isCrouching=keys\.c''',
+]
