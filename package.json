@@ -27,7 +27,7 @@
     "format:check": "prettier --check \"src/**/*.{js,css}\""
   },
   "dependencies": {
-    "three": "^0.160.0"
+    "three": "^0.185.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
